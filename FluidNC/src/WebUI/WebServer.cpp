@@ -192,7 +192,7 @@ namespace WebUI {
 #endif
 
         //here the list of headers to be recorded
-        const char* headerkeys[]   = { "If-None-Match", "X-Sand-Key", "Range", "Accept-Encoding" };
+        const char* headerkeys[]   = { "If-None-Match", "X-Sand-Key", "Range" };
         size_t      headerkeyssize = sizeof(headerkeys) / sizeof(char*);
         _webserver->collectHeaders(headerkeys, headerkeyssize);
 
@@ -1374,30 +1374,6 @@ namespace WebUI {
             // clients stack ~2 KB of lwIP buffers each — on a weak link with
             // several pollers that pileup, not the bytes, is what craters the
             // heap.  Ranged pulls let the status polls interleave between chunks.
-            // A gzipped copy (/patterns/index.json.gz, pushed by the host after
-            // index.json) is ~6x smaller: fewer TX buffers in flight and a far
-            // shorter deaf spell.  Only for a whole-file GET from a client that
-            // accepts gzip -- a byte range of a gzip stream is useless to a
-            // client that decodes transparently.  Uploading index.json deletes
-            // the .gz (see the upload handler), so it is never stale.
-            if (!_webserver->hasHeader("Range") && strstr(_webserver->header("Accept-Encoding").c_str(), "gzip")) {
-                FileStream* gz = nullptr;
-                try {
-                    gz = new FileStream(std::string(SandApi::patternManifestPath()) + ".gz", "r", "sd");
-                } catch (...) {
-                    gz = nullptr;
-                }
-                if (gz) {
-                    size_t gsize = gz->size();
-                    _webserver->sendHeader("Content-Encoding", "gzip");
-                    _webserver->sendHeader("Vary", "Accept-Encoding");
-                    _webserver->setContentLength(gsize);
-                    _webserver->send(200, "application/json", "");
-                    streamOpenFile(gz, gsize);
-                    delete gz;
-                    return;
-                }
-            }
             FileStream* file = nullptr;
             try {
                 file = new FileStream(SandApi::patternManifestPath(), "r", "sd");
@@ -2377,14 +2353,6 @@ namespace WebUI {
             // /sand_patterns ETag; the next request recomputes it.
             if (pathname.find("/patterns/") != std::string::npos) {
                 SandApi::invalidatePatternsEtag();
-            }
-            // A new index.json makes any gzipped copy stale: drop it, so
-            // /sand_patterns serves the plain file until the host pushes a
-            // fresh .gz (always after index.json).
-            const std::string manifest = SandApi::patternManifestPath();  // fpath() may carry the /sd prefix
-            if (pathname.size() >= manifest.size() && pathname.compare(pathname.size() - manifest.size(), manifest.size(), manifest) == 0) {
-                std::error_code gzec;
-                stdfs::remove(FluidPath { std::string(SandApi::patternManifestPath()) + ".gz", "sd", gzec }, gzec);
             }
         } else {
             _upload_status = UploadStatus::FAILED;
