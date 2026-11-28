@@ -177,11 +177,14 @@ namespace Machine {
         // If the system crashes we skip the config file and use the default
         // builtin config.  This helps prevent reset loops on bad config files.
         if (restart_was_panic()) {
-            log_error("Skipping configuration file due to panic");
+            log_error("Skipping configuration file due to panic (second in a row)");
             log_info("Using default configuration");
             load_yaml(defaultConfig);
             set_state(State::ConfigAlarm);
         } else {
+            if (restart_was_single_panic()) {
+                log_warn("Restarted after a panic; loading the configuration (a second panic in a row falls back to Test Drive)");
+            }
             load_file(config_filename->get());
         }
     }

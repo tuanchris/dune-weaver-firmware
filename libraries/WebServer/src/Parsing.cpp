@@ -106,6 +106,8 @@ bool WebServer::_parseRequest(WiFiClient& client) {
   _currentUri = url;
   _uploadRefused = false;  // DW fork: see setUploadGate()
   _chunked = false;
+  _chunkLen = 0;  // DW fork: drop chunk data an aborted response left buffered
+  _drainBudget = kDrainBudgetMs;  // DW fork: fresh backpressure budget per request
   _clientContentLength = 0;  // not known yet, or invalid
 
   HTTPMethod method = HTTP_ANY;

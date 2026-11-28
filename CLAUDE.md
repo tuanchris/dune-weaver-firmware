@@ -163,6 +163,14 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   Watch the `heap_largest` floor across releases (WARN <20k, alert <12k) —
   decay there is the OOM-panic early warning. The `household` profile is an
   optional long soak for structural changes only.
+- **Field-load soak** (panic hunting): `python3 soak/realistic_soak.py --base
+  http://<ip> --playlist <name> --worst` models Touch (2 Hz) + Home Assistant
+  (5 s) + phone-app sessions over HTTP. Run `python3 soak/lan_burst.py --base
+  http://<ip> --app-burst` next to it to add MiniDune-style UDP floods (1000 pps ×
+  5 s every 300 s) with an app launch burst stacked inside each; `--kind
+  icmp|icmp-big|tcp80|bcast|mdns|ssdp|...` picks other LAN traffic. Build the playlist
+  from `/sand_patterns`: an app-made playlist can hold stale paths, and five
+  unplayable entries in a row cancel the run, leaving the table idle.
 - **Overnight real-motion soak** (playlist/motion changes, complements the torture
   gate): upload a small all-verified playlist (probe each entry readable with a
   ranged `GET /sd/patterns/<f>` → 206), set `$Playlist/Mode=loop`, a short
@@ -472,6 +480,69 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   means **"the heap was already empty"**, not "mDNS is broken" — whatever allocated first
   is just the messenger. The next boot then shows `Skipping configuration file due to
   panic` → Test Drive → `SDCard not configured`.
+  **Zero heap must be survivable, and HIL proves it** (2026-11-28, DWMP). Forced
+  exhaustion found three abort routes behind that one, all fixed:
+  - **The `Low memory:` warning itself:** `LogStream` builds a `std::string`. The
+    warning now waits until a 4 KB block is free and reports the dip after the fact,
+    with the in-flight request captured at the trough (`Protocol.cpp`).
+  - **Any C++ throw:** the IDF build's exception emergency pool is 0 bytes, so
+    `bad_alloc` could not allocate itself (`__cxa_allocate_exception` → terminate).
+    `-Wl,--defsym` points `__cxx_eh_arena_size_get` at `FluidNC/esp32/eh_pool.c`, a
+    1 KB pool. A task's first throw also mallocs its `__cxa_eh_globals`, so **every
+    task that runs firmware C++ calls `dw_prime_eh_globals()` at start** (loopTask in
+    `setup()`, poller, output_loop). Add it to any new task.
+  - **The lazy stdio lock above:** `setup()` writes one newline to stdout at boot.
+  - **The catch sites:** a pool only helps where something catches. `loop()` catches
+    `std::bad_alloc` and re-runs the protocol loop once, like `AssertionFailed`.
+    `output_loop` drops the one log line. The WiFi event callback, which runs on
+    the `arduino_events` task, primes and catches everything. The poller already
+    catches.
+  On DWMP the hooks build survived 0, 500 and 2000 ms at ~150 bytes free, both at
+  Idle and mid-pattern under the `--worst` clients. Motion carried on. Not covered:
+  the web server's own allocations at zero, because the probe runs inside a handler.
+
+  **What still dies at zero heap, and the nets under it.**
+  - lwIP is prebuilt and asserts when a timer re-arm cannot allocate (`sys_timeout_abs …
+    MEMP_SYS_TIMEOUT is empty`, coredump task `tiT`). Any heap held at zero for about a
+    second kills it, and nothing in our code can catch that.
+  - **One panic no longer means Test Drive.** `FluidNC/esp32/restart.cpp` counts panic boots
+    in RTC memory, and only the *second in a row* skips config.yaml. A healthy 10 minutes
+    clears the count. A single panic reboots, homes and plays on, logging
+    `Restarted after a panic; loading the configuration`. Verified on DWMP.
+  - **Silent WiFi death.** The driver logs `wifi:fail to alloc timer` at zero heap. Once the
+    link died silently, with no disconnect event and `WiFi.status()` still connected, and the
+    table stayed off the LAN until a power cycle. `NetFilter::poll()` counts every station frame
+    in the RX hook. After 60 s with none it ARPs the gateway. If that brings nothing it
+    reconnects, and if the link is still dead 60 s later it restarts.
+
+  - **The heap reserve** (`FluidNC/esp32/heap_reserve.c`). A 4 KB block is held back. IDF's
+    failed-alloc hook frees it and opens a 2 s emergency window: the RX hook admits only
+    recovery frames, mDNS sheds, and new HTTP connections are reset. `-Wl,--wrap=malloc/calloc`
+    retries a failed allocation once, so lwIP's `mem_malloc` (verified: it calls
+    `__wrap_malloc`) gets the freed block. The protocol loop re-arms the reserve above 32 KB
+    free and logs `Heap reserve was spent`. An adversarial hold (`$Test/Exhaust=1000,bg`
+    re-grabs every freed byte) still kills lwIP. That is by design, and the realistic bar is
+    the soak.
+
+  Coredumps are real since this change. The upstream stub `FluidNC/esp32/coredump.c`
+  that no-op'd them was deleted, so `/sand_coredump` returns the crashing task and
+  backtrace. Decode it with `xtensa-esp32-elf-addr2line -pfiaC -e firmware.elf`, using
+  **that build's ELF** (keep it). Probe the plumbing with a test build,
+  `PLATFORMIO_BUILD_FLAGS="-DDW_TEST_HOOKS" pio run -e sandtable`. It adds
+  `$Test/Panic` (abort → expect `present:true`) and `$Test/Exhaust[=hold_ms]` (malloc
+  to zero, `ESP_LOGE`, throw and catch a `bad_alloc`, free; logs `Test/Exhaust
+  survived … bad_alloc caught`). Never ship a hooks build.
+- **The station RX hook is ours** (`WebUI/NetFilter.cpp`). It replaces the IDF glue's
+  `esp_wifi_internal_reg_rxcb` callback on every connect (the glue re-registers its own on
+  connect) and forwards to `esp_netif_receive` exactly as the glue does.
+  - **`$Net/Filter=ON`** (runtime-only, OFF at boot) rate-limits the classes that measurably
+    cost heap, using the std-only, unit-tested policy in `NetFilterPolicy.h`: ICMP echo
+    10/s, new SYNs to :80/:23 30/s, non-DHCP/DNS/NTP/mDNS UDP 50/s, IPv4 fragments 20/s.
+    `$Net/Filter` with no value prints passed/dropped counts.
+  - **Measured on DWMP:** 1400 B pings at 500/s cost −10 KB with the filter off and ≈0 with it
+    on. HTTP, ping and mDNS are unaffected.
+  - **A static `UserCommand` in a WebUI file is lost**, because it is constructed before
+    `Command::List`. Register WebUI commands at runtime (`new …`), as `make_wifi_settings` does.
 - **WiFi dynamic RX buffers are capped at 8 — don't raise them.** Each queued frame costs
   ~2 KB of heap, and the WiFi lib's default of 32 let any LAN device bursting
   1000–2000 packets/s at the table pin ~65 KB: a field Mini Pro logged `http idle,
@@ -521,8 +592,9 @@ ABORTED clients only (never after a served response — linger-0 close discards
 unflushed response bytes), liveness accessors for the accept-queue self-heal
 watchdog in `Web_Server::poll()` — an aborted-client storm (status poller racing an
 async WiFi scan) used to wedge the single-threaded server for minutes — and layered
-low-heap shedding: 503 "busy: low memory" under a 10 KB floor (`/sand_status` and
-stop/pause/resume exempt), RST-at-accept under a 6 KB hard floor, and `/sd/` file
+low-heap shedding: 503 "busy: low memory" under a 12 KB floor (`/sand_status` and
+stop/pause/resume exempt), RST-at-accept under an 8 KB hard floor (and for 2 s after any
+failed allocation), write backpressure under 14 KB free, and `/sd/` file
 streams abort themselves under 12 KB. Root cause of the deep dips: **every client
 queued behind the single-threaded server pins ~2 KB of lwIP buffers**, and a
 monolithic multi-MB `/sd/` transfer (preview shards) keeps the server deaf for

@@ -21,6 +21,9 @@
 #    include "SandApi.h"  // SandApi::checkSd() boot probe
 #    include "Module.h"
 
+#    include <cstdio>  // stdout lock priming in setup()
+#    include "HeapReserve.h"
+
 #    include "Driver/localfs.h"
 #    include "esp32-hal.h"     // disableCore0WDT
 #    include <esp_task_wdt.h>  // esp_task_wdt_init: hang -> panic -> coredump + reboot
@@ -28,6 +31,7 @@
 #    include "src/ToolChangers/atc.h"
 
 extern void make_user_commands();
+extern "C" void dw_prime_eh_globals(void);
 
 void setup() {
     disableCore0WDT();
@@ -37,6 +41,17 @@ void setup() {
     // sitting dead until someone pulls power (18h of that, once).  120s is
     // far above any legitimate stall (homing feeds via protocol_exec_rt_system).
     esp_task_wdt_init(120, true);
+    // Create the console's stdio locks now, while the heap is full.  newlib and
+    // the UART VFS make them lazily on the first stdout write, and nothing here
+    // writes to stdout until IDF logs an error -- typically an allocation
+    // failure.  At zero heap that write's mutex allocation fails too and
+    // lock_init_generic() answers with abort(): a survivable OOM became a panic
+    // reboot into Test Drive (_udp_recv -> esp_log_write -> uart_write ->
+    // lock_init_generic -> abort).
+    fputs("\n", stdout);
+    fflush(stdout);
+    dw_prime_eh_globals();  // loopTask's C++ exception state (FluidNC/esp32/eh_pool.c)
+    dw_heap_reserve_init();  // 4 KB freed on the first failed allocation (FluidNC/esp32/heap_reserve.c)
     try {
         timing_init();
         uartInit();  // Setup serial port
@@ -178,6 +193,10 @@ void loop() {
         // to avoid memory leaks. It is probably worth doing eventually.
         log_config_error("Critical error in run_once: " << ex.msg);
         log_error("Stacktrace: " << ex.stackTrace);
+    } catch (const std::bad_alloc&) {
+        // Zero heap mid-loop (throwable thanks to FluidNC/esp32/eh_pool.c).
+        // Restart the loop like an assertion instead of terminate -> panic ->
+        // Test Drive; no logging here, the heap may still be empty.
     }
     // sys.abort is a user-initiated exit via ^x so we don't limit the number of occurrences
     if (!sys.abort && ++tries > 1) {

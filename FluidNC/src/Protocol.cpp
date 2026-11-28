@@ -23,6 +23,7 @@
 #include "Machine/LimitPin.h"
 #include "Job.h"
 #include "Driver/restart.h"
+#include "HeapReserve.h"
 
 // Web_Server::heapContext shim (WebUI/WebServer.cpp).  Declared here instead
 // of including WebUI/WebServer.h: that header drags in Arduino.h, whose
@@ -154,7 +155,10 @@ void drain_messages() {
     xSemaphoreTake(drained, portMAX_DELAY);
 }
 
+extern "C" void dw_prime_eh_globals(void);  // FluidNC/esp32/eh_pool.c
+
 void output_loop(void* unused) {
+    dw_prime_eh_globals();
     while (true) {
         // Block until a message is received
         LogMessage message;
@@ -165,13 +169,19 @@ void output_loop(void* unused) {
                 xSemaphoreGive(static_cast<SemaphoreHandle_t>(message.line));
                 continue;
             }
+            // A channel that cannot allocate at zero heap drops this one line
+            // instead of terminating the task (the board).
             if (message.isString) {
                 std::string* s = static_cast<std::string*>(message.line);
-                message.channel->print_msg(message.level, s->c_str());
+                try {
+                    message.channel->print_msg(message.level, s->c_str());
+                } catch (...) {}
                 delete s;
             } else {
                 const char* cp = static_cast<const char*>(message.line);
-                message.channel->print_msg(message.level, cp);
+                try {
+                    message.channel->print_msg(message.level, cp);
+                } catch (...) {}
             }
         }
     }
@@ -185,6 +195,7 @@ char activeLine[Channel::maxLine];
 
 bool pollingPaused = false;
 void polling_loop(void* unused) {
+    dw_prime_eh_globals();  // so a bad_alloc here can be thrown at zero heap
     // Watched by the task WDT: this task runs the web server, telnet, and
     // playlist sequencing; when it wedged (HTTP refused, table dead until a
     // power cycle) nothing recovered it.  A WDT panic self-reboots and, with
@@ -390,6 +401,14 @@ int32_t  heapLowWaterReportTime = 0;
 static uint32_t heapDipLow     = UINT_MAX;  // min free heap seen in this dip
 static uint32_t heapDipLargest = 0;         // largest free block AT that trough
 static uint32_t heapDipSampled = 0;         // free level when heapDipLargest was taken
+// Formatting a log line allocates (LogStream builds a std::string), and at
+// zero heap that allocation cannot even throw: __cxa_allocate_exception fails
+// -> std::terminate -> abort -> PANIC.  Forced exhaustion on DWMP crashed
+// exactly here (2026-11-28 coredump), so the warning WAITS until a block this
+// big is free and reports the dip after the fact.  The in-flight request is
+// captured at the trough (allocation-free) so the late report still names it.
+const uint32_t  heapLogSafeBlock = 4096;
+static char     heapDipCtx[80]   = "";
 
 void protocol_main_loop() {
     start_polling();
@@ -520,6 +539,18 @@ void protocol_main_loop() {
             idleEndTime = 0;  //
             Axes::set_disable(true);
         }
+        restart_note_uptime();
+        {
+            // Re-arm the heap reserve once healthy; report a spend after the
+            // fact (logging allocates, so never from inside the crater).
+            static uint32_t reserveSeen = 0;
+            uint32_t        spent       = dw_heap_reserve_rearm();
+            if (spent != reserveSeen && xPortGetFreeHeapSize() > 32000) {
+                log_warn("Heap reserve was spent (" << spent << " times, " << dw_heap_alloc_failures()
+                                                    << " failed allocations since boot): load was shed and the allocation retried");
+                reserveSeen = spent;
+            }
+        }
         uint32_t newHeapSize = xPortGetFreeHeapSize();
         if (newHeapSize < heapLowWater) {
             heapLowWater = newHeapSize;
@@ -528,7 +559,8 @@ void protocol_main_loop() {
         // Out of the woods: end this dip so the next one reports independently.
         // Gated on a dip deep enough to have been worth reporting, so an ordinary
         // healthy loop never touches any of this state.
-        if (newHeapSize >= heapRearmThreshold && heapDipLow < heapWarnThreshold) {
+        // ...but never end a dip whose deepest point has not been reported yet.
+        if (newHeapSize >= heapRearmThreshold && heapDipLow < heapWarnThreshold && heapDipLow >= heapLowWaterReported) {
             heapDipLow           = UINT_MAX;
             heapDipLargest       = 0;
             heapDipSampled       = 0;
@@ -550,6 +582,7 @@ void protocol_main_loop() {
             if (newHeapSize < heapWarnThreshold && (!heapDipSampled || heapDipSampled - newHeapSize >= 256)) {
                 heapDipLargest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
                 heapDipSampled = newHeapSize;
+                sand_http_heap_context(heapDipCtx, sizeof(heapDipCtx));
             }
             heapDipLow = newHeapSize;
         }
@@ -563,19 +596,22 @@ void protocol_main_loop() {
             // dropped significantly (2k bytes) since the last report.
             // This prevents a cycle where the reporting itself consumes some heap and triggers another
             // report, but the true minimum is reported eventually, and large drops are reported immediately.
-            if ((heapDipLow < heapLowWaterReported - 2048) || (ticksSinceReported > tickLimit)) {
+            // While the report waits, walk the free list at most every 20 ms,
+            // and not at all while total free is under the safe block.
+            static uint32_t lastSafeWalk = 0;
+            uint32_t        largestNow   = 0;
+            if (((heapDipLow < heapLowWaterReported - 2048) || (ticksSinceReported > tickLimit)) &&
+                xPortGetFreeHeapSize() >= heapLogSafeBlock && (getCpuTicks() - lastSafeWalk) > usToCpuTicks(20000) &&
+                (lastSafeWalk = getCpuTicks(), largestNow = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)) >= heapLogSafeBlock) {
                 // Name the traffic in flight: heap craters have always come
                 // from connection pileups behind whatever the single-threaded
                 // web server was serving, and the low-water mark alone can't
                 // say what that was after the fact.
-                char httpctx[80];
-                sand_http_heap_context(httpctx, sizeof(httpctx));
                 // "dipped to X (largest Y)" is the trough; "now" is this instant.
                 // Both pairs are internally consistent, and the gap between them
                 // is what says whether the board is still in trouble.
-                log_warn("Low memory: dipped to " << heapDipLow << " bytes (largest " << heapDipLargest << "), now " << newHeapSize
-                                                  << " free/" << heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) << " largest, "
-                                                  << httpctx);
+                log_warn("Low memory: dipped to " << heapDipLow << " bytes (largest " << heapDipLargest << "), now " << xPortGetFreeHeapSize()
+                                                  << " free/" << largestNow << " largest, " << heapDipCtx);
                 heapLowWaterReported   = heapDipLow;
                 heapLowWaterReportTime = getCpuTicks();
             }

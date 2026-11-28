@@ -28,6 +28,7 @@
 #include "WiFiServer.h"
 #include "WiFiClient.h"
 #include "WebServer.h"
+extern "C" int dw_heap_emergency(void);  // DW fork: FluidNC/esp32/heap_reserve.c
 #include <lwip/sockets.h> // DW fork: SO_LINGER on accepted clients
 #include "FS.h"
 #include "detail/RequestHandlersImpl.h"
@@ -294,7 +295,8 @@ void WebServer::handleClient() {
     // plenty of total free but no big contiguous span is what actually fails
     // an allocation (a weak-link manifest storm sat at 11-14 KB free while the
     // largest block collapsed to ~5.6 KB and the SD mount died with NO_MEM).
-    if (_heapHardFloor && ESP.getMaxAllocHeap() < _heapHardFloor) {
+    // ...and during the 2 s emergency window after any failed allocation.
+    if (_heapHardFloor && (ESP.getMaxAllocHeap() < _heapHardFloor || dw_heap_emergency())) {
       _lingerAbort();
       _currentClient.stop();
       _currentClient = WiFiClient();
@@ -539,21 +541,51 @@ void WebServer::sendContent(const String& content) {
   sendContent(content.c_str(), content.length());
 }
 
-void WebServer::sendContent(const char* content, size_t contentLength) {
-  const char * footer = "\r\n";
-  if(_chunked) {
-    char * chunkSize = (char *)malloc(11);
-    if(chunkSize){
-      sprintf(chunkSize, "%x%s", contentLength, footer);
-      _currentClientWrite(chunkSize, strlen(chunkSize));
-      free(chunkSize);
-    }
+// DW fork: coalesce chunked output.  Nagle is off (setNoDelay), and upstream
+// wrote every chunk as three writes (size line, data, CRLF), each its own TCP
+// segment holding a pbuf + WiFi TX buffer until ACKed.  /sand_log's 8 KB left
+// as ~25 segments and took DWMP from 14080 to 3164 bytes free in 17 ms
+// (2026-11-28); /sand_bootlog and the playlist listing wrote a chunk per
+// character / per entry.  Chunk data now collects in _chunkBuf and leaves as
+// ONE write per full buffer ([size line][data][CRLF], one MSS), and the
+// per-chunk malloc for the size line is gone.
+void WebServer::_flushChunk() {
+  if (!_chunkLen) {
+    return;
   }
-  _currentClientWrite(content, contentLength);
-  if(_chunked){
-    _currentClient.write(footer, 2);
-    if (contentLength == 0) {
-      _chunked = false;
+  char hdr[kChunkHdr];
+  int  h     = snprintf(hdr, sizeof(hdr), "%x\r\n", (unsigned)_chunkLen);
+  char* head = _chunkBuf + kChunkHdr - h;
+  memcpy(head, hdr, h);
+  _chunkBuf[kChunkHdr + _chunkLen]     = '\r';
+  _chunkBuf[kChunkHdr + _chunkLen + 1] = '\n';
+  size_t total = h + _chunkLen + 2;
+  _chunkLen    = 0;
+  _currentClientWrite(head, total);
+}
+
+void WebServer::sendContent(const char* content, size_t contentLength) {
+  if (!_chunked) {
+    _currentClientWrite(content, contentLength);
+    return;
+  }
+  if (contentLength == 0) {  // terminator
+    _flushChunk();
+    _currentClientWrite("0\r\n\r\n", 5);
+    _chunked = false;
+    return;
+  }
+  while (contentLength) {
+    size_t n = kChunkData - _chunkLen;
+    if (n > contentLength) {
+      n = contentLength;
+    }
+    memcpy(_chunkBuf + kChunkHdr + _chunkLen, content, n);
+    _chunkLen += n;
+    content += n;
+    contentLength -= n;
+    if (_chunkLen == kChunkData) {
+      _flushChunk();
     }
   }
 }
@@ -563,22 +595,7 @@ void WebServer::sendContent_P(PGM_P content) {
 }
 
 void WebServer::sendContent_P(PGM_P content, size_t size) {
-  const char * footer = "\r\n";
-  if(_chunked) {
-    char * chunkSize = (char *)malloc(11);
-    if(chunkSize){
-      sprintf(chunkSize, "%x%s", size, footer);
-      _currentClientWrite(chunkSize, strlen(chunkSize));
-      free(chunkSize);
-    }
-  }
-  _currentClientWrite_P(content, size);
-  if(_chunked){
-    _currentClient.write(footer, 2);
-    if (size == 0) {
-      _chunked = false;
-    }
-  }
+  sendContent(content, size);  // ESP32: PROGMEM is ordinary addressable memory
 }
 
 

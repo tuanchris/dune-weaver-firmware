@@ -28,6 +28,12 @@
 
 #include "Settings.h"
 #include "Report.h"               // state_name()
+#ifdef DW_TEST_HOOKS
+#    include <esp_heap_caps.h>
+#    include <esp_log.h>
+#    include <lwip/tcpip.h>
+#    include <lwip/priv/tcp_priv.h>
+#endif
 #include "System.h"               // get_mpos()
 #include "Machine/MachineConfig.h"
 #include "Kinematics/Kinematics.h"
@@ -258,6 +264,134 @@ namespace {
     // goTo() checks Idle itself (so it can report a clear error), so leave this
     // un-gated rather than letting the generic idle gate reject it first.
     UserCommand sandGotoCmd(NULL, "Sand/Goto", sandGoto, nullptr, WG, false);
+
+#ifdef DW_TEST_HOOKS
+    // HIL-only crash plumbing probes, compiled ONLY with -DDW_TEST_HOOKS (never
+    // in a release).  $Test/Panic aborts, to prove a coredump lands in flash.
+    // $Test/Exhaust[=ms] allocates until malloc fails, logs through ESP_LOGE at
+    // zero heap (the field abort route), holds for ms, then frees everything.
+    Error testPanic(const char*, AuthenticationLevel, Channel&) {
+        abort();
+    }
+    // Grab every free block down to pointer size onto a list; returns bytes taken.
+    size_t grabAll(void*& head) {
+        size_t taken = 0;
+        for (size_t sz = 16384; sz >= sizeof(void*); sz /= 2) {
+            while (void* p = heap_caps_malloc(sz, MALLOC_CAP_8BIT)) {
+                *static_cast<void**>(p) = head;
+                head                    = p;
+                taken += sz;
+            }
+        }
+        return taken;
+    }
+    void freeAll(void*& head) {
+        while (head) {
+            void* next = *static_cast<void**>(head);
+            heap_caps_free(head);
+            head = next;
+        }
+    }
+    // $Test/Exhaust=<ms>,bg: hold the heap at zero from a separate task, re-grabbing
+    // whatever other tasks free every 5 ms, so the web server, WiFi, lwIP and the
+    // playlist all keep running -- and allocating -- against an empty heap.
+    void exhaustTask(void* arg) {
+        int      hold_ms = int(intptr_t(arg));
+        void*    head    = nullptr;
+        size_t   taken   = grabAll(head);
+        size_t   left    = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+        uint32_t end     = millis() + hold_ms;
+        while (int32_t(end - millis()) > 0) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            taken += grabAll(head);
+        }
+        freeAll(head);
+        log_info("Test/Exhaust bg survived: took " << taken << " bytes, " << left << " left, held " << hold_ms << " ms");
+        vTaskDelete(nullptr);
+    }
+    Error testExhaust(const char* value, AuthenticationLevel, Channel& out) {
+        int hold_ms = value ? atoi(value) : 0;
+        if (value && strstr(value, "bg")) {
+            xTaskCreatePinnedToCore(exhaustTask, "dwexhaust", 4096, reinterpret_cast<void*>(intptr_t(hold_ms)), 10, nullptr, 1);
+            return Error::Ok;
+        }
+        void*  head    = nullptr;  // each block stores the previous block's pointer
+        size_t taken   = 0;
+        for (size_t sz = 16384; sz >= sizeof(void*); sz /= 2) {
+            while (void* p = heap_caps_malloc(sz, MALLOC_CAP_8BIT)) {
+                *static_cast<void**>(p) = head;
+                head                    = p;
+                taken += sz;
+            }
+        }
+        size_t left = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+        ESP_LOGE("dwtest", "heap exhausted: took %u, %u left", (unsigned)taken, (unsigned)left);
+        // A throw at zero heap: without an emergency pool this terminates.
+        bool caught = false;
+        try {
+            std::string s(512, 'x');
+        } catch (const std::bad_alloc&) {
+            caught = true;
+        }
+        if (hold_ms > 0) {
+            vTaskDelay(pdMS_TO_TICKS(hold_ms));
+        }
+        while (head) {
+            void* next = *static_cast<void**>(head);
+            heap_caps_free(head);
+            head = next;
+        }
+        log_info("Test/Exhaust survived: took " << taken << " bytes, " << left << " left, held " << hold_ms << " ms, bad_alloc "
+                                                << (caught ? "caught" : "NOT thrown"));
+        return Error::Ok;
+    }
+    // $Test/Tcp: census of lwIP TCP PCBs by state, walked in the tcpip thread.
+    struct TcpCensus {
+        uint16_t          st[11];
+        uint16_t          tw, segs, listen_pending;
+        SemaphoreHandle_t done;
+    };
+    void tcpCensus(void* arg) {
+        auto* c = static_cast<TcpCensus*>(arg);
+        for (tcp_pcb* p = tcp_active_pcbs; p; p = p->next) {
+            if (p->state < 11) {
+                c->st[p->state]++;
+            }
+            for (tcp_seg* s = p->unsent; s; s = s->next) {
+                c->segs++;
+            }
+            for (tcp_seg* s = p->unacked; s; s = s->next) {
+                c->segs++;
+            }
+        }
+        for (tcp_pcb* p = tcp_tw_pcbs; p; p = p->next) {
+            c->tw++;
+        }
+#    if TCP_LISTEN_BACKLOG
+        for (tcp_pcb_listen* l = tcp_listen_pcbs.listen_pcbs; l; l = l->next) {
+            c->listen_pending += l->accepts_pending;
+        }
+#    endif
+        xSemaphoreGive(c->done);
+    }
+    Error testTcp(const char*, AuthenticationLevel, Channel& out) {
+        TcpCensus c = {};
+        c.done      = xSemaphoreCreateBinary();
+        if (!c.done || tcpip_callback(tcpCensus, &c) != ERR_OK || !xSemaphoreTake(c.done, pdMS_TO_TICKS(2000))) {
+            return Error::AnotherInterfaceBusy;  // never free c while the callback may still run
+        }
+        vSemaphoreDelete(c.done);
+        log_info_to(out,
+                    "Test/Tcp SYN_RCVD=" << c.st[SYN_RCVD] << " EST=" << c.st[ESTABLISHED] << " FIN_WAIT_1=" << c.st[FIN_WAIT_1]
+                                         << " FIN_WAIT_2=" << c.st[FIN_WAIT_2] << " CLOSE_WAIT=" << c.st[CLOSE_WAIT] << " CLOSING="
+                                         << c.st[CLOSING] << " LAST_ACK=" << c.st[LAST_ACK] << " TIME_WAIT=" << c.tw << " segs="
+                                         << c.segs << " accepts_pending=" << c.listen_pending << " heap=" << xPortGetFreeHeapSize());
+        return Error::Ok;
+    }
+    UserCommand testTcpCmd(NULL, "Test/Tcp", testTcp, nullptr, WG, false);
+    UserCommand testPanicCmd(NULL, "Test/Panic", testPanic, nullptr, WG, false);
+    UserCommand testExhaustCmd(NULL, "Test/Exhaust", testExhaust, nullptr, WG, false);
+#endif
 }
 
 // esp_reset_reason() distinguishes crashes (panic/watchdog/brownout) from a

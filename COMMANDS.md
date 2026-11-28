@@ -49,7 +49,7 @@ curl "$B/sand_bootlog"       # plain-text boot log ($SS); after a PANIC reset it
                              #   previous boot's log (RTC RAM) -> the on-device crash breadcrumb
 curl "$B/sand_log"           # rolling session log (last ~8KB, [+uptime_s] prefixed): playlist end
                              #   reasons, SD errors, alarms. RAM-only, lost on reboot
-curl "$B/sand_coredump"      # last crash: task, PC, backtrace addrs (survives reboot; ?erase=1 clears)
+curl "$B/sand_coredump"      # last crash: task, PC, backtrace addrs (survives reboot; ?erase=1 clears; empty through v0.2.9)
 # decode: ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-addr2line \
 #           -pfiaC -e .pio/build/sandtable/firmware.elf <backtrace addrs>
 ```
@@ -597,6 +597,17 @@ boots while its saved network is missing gets the same hotspot-plus-probes right
 curl "$B/command?plain=\$WiFi/ApFallbackMin"      # minutes down before the hotspot rises
 curl "$B/command?plain=\$WiFi/ApFallbackMin=10"   # default 10; 0 = never raise it
 ```
+
+### Network protection
+
+```bash
+curl "$B/command?plain=\$Net/FilterStats"   # passed/dropped per class, emergency drops, rx frames, failed allocs
+curl "$B/command?plain=\$Net/Filter=OFF"    # NVS, default ON: rate-limits pings/scans/UDP noise (Idle only)
+```
+
+The table also watches its own link: 60 s with no frames while "connected" → ARP the
+gateway → reconnect → restart (logged as `WiFi: …`). One panic reboots into the real
+config; only a second panic in a row falls back to Test Drive.
 
 ### Renaming the table
 

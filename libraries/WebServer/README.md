@@ -27,7 +27,7 @@ Local changes (all tagged `DW fork:` in the sources):
   not total free, is deliberate: a weak-link manifest storm sat at 11–14 KB free
   while the largest block collapsed to ~5.6 KB and the SD remount died with
   NO_MEM, all *above* the old total-free floor so nothing shed. The exempt
-  callback keeps must-work routes live; registration (floor 10 KB, exempting
+  callback keeps must-work routes live; registration (floor 12 KB since v0.2.10, exempting
   `/sand_status` + stop/pause/resume and a `/sand_patterns` conditional GET) is
   in `Web_Server::init()`.
 - `WebServer.{h,cpp}`: `_currentClientWrite{,_P}()` check the write result and
@@ -47,7 +47,8 @@ Local changes (all tagged `DW fork:` in the sources):
   accept + parse (~2 KB of lwIP buffers per waiting client); when connection
   pileups have already cratered the heap (measured 3.3 KB free behind a multi-MB
   `/sd/` transfer), shedding at the socket is the only affordable answer.
-  Registration (6 KB) is in `Web_Server::init()`.
+  Registration (8 KB since v0.2.10) is in `Web_Server::init()`. Also RSTs during the 2 s
+  emergency window after any failed allocation (`dw_heap_emergency()`).
 - `Parsing.cpp`, `WebServer.{h,cpp}`: `setUploadGate(refuse)` — when `refuse(uri)`
   is true, a multipart request is answered **409 "busy: the table is running"**
   without reading its body (`_uploadRefused`). The body is read whole inside one
@@ -56,6 +57,19 @@ Local changes (all tagged `DW fork:` in the sources):
   upload callback instead still drains the body. The unread body makes the close an
   RST, so a client still sending may see a reset rather than the 409. Registration
   (`/upload`, `/files` while `Web_Server::updateBlocked()`) is in `Web_Server::init()`.
+
+- `WebServer.{h,cpp}`, `Parsing.cpp`: chunked responses are coalesced. Upstream
+  wrote each `sendContent()` chunk as three writes (size line, data, CRLF), and
+  with Nagle off (`setNoDelay(true)`) each became its own TCP segment pinning a
+  pbuf and a WiFi TX buffer until ACKed. The 8 KB `/sand_log` left as ~25 segments
+  and took DWMP from 14080 to 3164 bytes free in 17 ms (2026-11-28); `/sand_bootlog`
+  wrote one chunk per character. Chunk data now collects in `_chunkBuf` (one MSS)
+  and leaves as one write per full buffer; the terminator flushes it, and
+  `_parseRequest` drops whatever an aborted response left behind.
+
+- `WebServer.h`, `Parsing.cpp`: write backpressure. Under 14 KB free, `_currentClientWrite`
+  waits in 5 ms steps (at most 200 ms per write, 1 s per request) for TX buffers to drain
+  before queueing more, rather than digging the trough deeper.
 
 When bumping the Arduino framework, re-vendor from the new version and re-apply the
 `DW fork:` blocks.

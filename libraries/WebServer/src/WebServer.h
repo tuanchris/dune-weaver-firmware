@@ -222,11 +222,13 @@ protected:
   // already broken and linger-0 skips TIME_WAIT.  After stop(), the write
   // calls of the rest of the response return immediately.
   virtual size_t _currentClientWrite(const char* b, size_t l) {
+    _drainUnderLowHeap();
     size_t w = _currentClient.write( b, l );
     if (w != l) { _abortDeadClient(); }
     return w;
   }
   virtual size_t _currentClientWrite_P(PGM_P b, size_t l) {
+    _drainUnderLowHeap();
     size_t w = _currentClient.write_P( b, l );
     if (w != l) { _abortDeadClient(); }
     return w;
@@ -234,8 +236,27 @@ protected:
   void _addRequestHandler(RequestHandler* handler);
   void _handleRequest();
   void _lingerAbort(); // DW fork: RST-close the current client (abort paths only)
+public:
+  // DW fork: backpressure.  Every write copies into lwIP pbufs + WiFi TX buffers
+  // that stay allocated until the peer ACKs; under a low heap, wait (bounded,
+  // 5 ms steps) for those to drain before queueing more instead of digging the
+  // trough deeper.  At most kDrainMaxMs per write and kDrainBudgetMs per
+  // request (reset in _parseRequest), so a heap hovering under the mark cannot
+  // stall the poller, which also feeds the running job.
+  static constexpr uint32_t kDrainFloor    = 14000;
+  static constexpr uint32_t kDrainMaxMs    = 200;
+  static constexpr int32_t  kDrainBudgetMs = 1000;
+  int32_t _drainBudget = kDrainBudgetMs;
+  void _drainUnderLowHeap() {
+    for (uint32_t waited = 0; waited < kDrainMaxMs && _drainBudget > 0 && xPortGetFreeHeapSize() < kDrainFloor; waited += 5) {
+      delay(5);
+      _drainBudget -= 5;
+    }
+  }
+protected:
   void _abortDeadClient(); // DW fork: RST + stop a client that stalled mid-response
   void _finalizeResponse();
+  void _flushChunk(); // DW fork: emit buffered chunk data as one write (see sendContent)
   bool _parseRequest(WiFiClient& client);
   void _parseArguments(String data);
   static String _responseCodeToString(int code);
@@ -306,6 +327,12 @@ protected:
 
   String           _hostHeader;
   bool             _chunked;
+  // DW fork: chunked-response coalescing buffer (see sendContent).  One MSS
+  // (1436) per write: size line (<= 5 chars, "59b\r\n") + data + CRLF.
+  static constexpr size_t kChunkHdr  = 6;
+  static constexpr size_t kChunkData = 1436 - 5 - 2;
+  char             _chunkBuf[kChunkHdr + kChunkData + 2];
+  size_t           _chunkLen = 0;
 
   String           _snonce;  // Store noance and opaque for future comparison
   String           _sopaque;

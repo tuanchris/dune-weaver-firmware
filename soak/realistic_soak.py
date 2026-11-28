@@ -13,6 +13,15 @@ Simulated clients (a normal household, not a stress test):
   - 3 app pollers at ~1 Hz          (the app's steady /sand_status poll)
   - 1 Home-Assistant REST poll at 30 s
   - an occasional app-style effect change (~3 min) and pause/resume (~4 min)
+
+--worst swaps the pollers for the busiest real client mix (Thom's table):
+  - Touch screen: /sand_status at 2 Hz; a Browse revalidation of
+    /sand_patterns (If-None-Match) every 10 min; a reconnect resync every 30 min
+    (/sand_time push + settings + playlists + the full 58 KB manifest)
+  - Home Assistant: /sand_status every 5 s, a full reload (settings + patterns +
+    playlists, i.e. an HA restart) every 20 min, a brightness write every 7 min
+  - the phone app: a session every 10 min - launch burst fired concurrently
+    (status, settings, playlists, patterns, /sand_log, tz push), then 1 Hz for 2 min
 No pattern driver (the playlist engine owns the job stack - a driver would
 hijack it during the inter-pattern pause), no wifi-scan / abort-storm, no feed
 override.  Feed and LEDs are left as-is when the run ends; the playlist keeps
@@ -40,6 +49,7 @@ import statistics
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -53,22 +63,31 @@ CHAOS_S = 240                   # app user pauses to look, then resumes
 TELEMETRY_S = 60
 LED_EFFECTS = ["rainbow", "aurora", "pacifica", "plasma", "breathe"]  # never off
 
+# --worst client mix (see the docstring); cadences from the clients' source:
+# dune-weaver-touch fw_client.c IDLE_POLL_INTERVAL_MS, dune-weaver-ha const.py.
+TOUCH_POLL_S, TOUCH_BROWSE_S, TOUCH_RECONNECT_S = 0.5, 600, 1800
+HA_WORST_POLL_S, HA_RELOAD_S, HA_LED_S = 5.0, 1200, 420
+APP_SESSION_S, APP_SESSION_LEN_S = 600, 120
+
 
 def now_iso():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 class Soak:
-    def __init__(self, base, outdir, playlist):
+    def __init__(self, base, outdir, playlist, worst=False):
         self.base = base.rstrip("/")
         self.outdir = outdir
         self.playlist = playlist
+        self.worst = worst
+        self.etags = {}
+        self.tz = "UTC0"
         os.makedirs(outdir, exist_ok=True)
         self.events = open(os.path.join(outdir, "events.log"), "a", 1)
         self.telemetry = open(os.path.join(outdir, "telemetry.jsonl"), "a", 1)
         self.last_ok = time.time()
         self.counters = {"requests": 0, "failures": 0, "led": 0, "pauses": 0,
-                         "reboots": 0}
+                         "reboots": 0, "app_sessions": 0, "resyncs": 0}
         self.lock = threading.Lock()
         self.heap_largest_samples = []
 
@@ -79,13 +98,25 @@ class Soak:
         if level == "ALERT":
             ALERTS.append(msg)
 
-    def get(self, path, timeout=5):
+    def get(self, path, timeout=5, etag=False):
         with self.lock:
             self.counters["requests"] += 1
+        headers = {"If-None-Match": self.etags[path]} if etag and path in self.etags else {}
         try:
-            body = urllib.request.urlopen(self.base + path, timeout=timeout).read()
+            with urllib.request.urlopen(urllib.request.Request(self.base + path, headers=headers),
+                                        timeout=timeout) as r:
+                body = r.read()
+                if etag and r.headers.get("ETag"):
+                    self.etags[path] = r.headers["ETag"]
             self.last_ok = time.time()
             return body
+        except urllib.error.HTTPError as e:
+            if e.code == 304:  # revalidated: the client's cache is current
+                self.last_ok = time.time()
+                return b""
+            with self.lock:
+                self.counters["failures"] += 1
+            return None
         except Exception:
             with self.lock:
                 self.counters["failures"] += 1
@@ -128,6 +159,57 @@ class Soak:
                     return
                 self.get("/sand_resume")
                 self.counters["pauses"] += 1
+
+    def touch(self):
+        t_browse = t_resync = time.time()
+        while not STOP.wait(TOUCH_POLL_S):
+            self.get("/sand_status", timeout=3)
+            now = time.time()
+            if now - t_resync > TOUCH_RECONNECT_S:  # screen rebooted / WiFi blip
+                t_resync = t_browse = now
+                self.get(f"/sand_time?epoch={int(now)}&tz={urllib.parse.quote(self.tz, safe='')}")
+                for p in ("/sand_settings", "/sand_playlists", "/sand_patterns"):
+                    self.get(p, timeout=30)
+                self.counters["resyncs"] += 1
+            elif now - t_browse > TOUCH_BROWSE_S:  # user opens Browse
+                t_browse = now
+                self.get("/sand_patterns", timeout=30, etag=True)
+
+    def ha(self):
+        t_reload, t_led = 0.0, time.time()  # HA starts with a full load
+        while not STOP.wait(HA_WORST_POLL_S):
+            self.get("/sand_status")
+            now = time.time()
+            if now - t_reload > HA_RELOAD_S:
+                t_reload = now
+                for p in ("/sand_settings", "/sand_patterns", "/sand_playlists"):
+                    self.get(p, timeout=30)
+            if now - t_led > HA_LED_S:
+                t_led = now
+                self.get(f"/sand_led?brightness={random.randint(90, 180)}")
+
+    def save_log(self):
+        # the app syncs /sand_log anyway: keep each copy, so the board's own
+        # "Low memory:" lines survive without a serial capture or extra load
+        body = self.get("/sand_log", 30)
+        if body:
+            with open(os.path.join(self.outdir, f"sandlog_{time.strftime('%H%M%S')}.txt"), "wb") as f:
+                f.write(body)
+
+    def app(self):
+        while not STOP.wait(APP_SESSION_S):
+            burst = ["/sand_status", "/sand_settings", "/sand_playlists", "/sand_patterns",
+                     f"/sand_time?tz={urllib.parse.quote(self.tz, safe='')}"]
+            ts = [threading.Thread(target=self.get, args=(p, 30), daemon=True) for p in burst]
+            ts.append(threading.Thread(target=self.save_log, daemon=True))
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            end = time.time() + APP_SESSION_LEN_S
+            while time.time() < end and not STOP.wait(1.0):
+                self.get("/sand_status")
+            self.counters["app_sessions"] += 1
 
     # ---- telemetry / verdict --------------------------------------------
 
@@ -225,11 +307,16 @@ class Soak:
                          f"fw={st.get('fw') if st else '?'} "
                          f"uptime={st.get('uptime') if st else '?'} "
                          f"playlist='{pl.get('name')}' ({pl.get('total')} entries) "
-                         f"hours={hours or 'unbounded'}")
+                         f"hours={hours or 'unbounded'} clients={'worst' if self.worst else 'household'}")
 
-        threads = [threading.Thread(target=self.poller, args=(p,), daemon=True)
-                   for p in APP_POLLERS]
-        threads.append(threading.Thread(target=self.poller, args=(HA_POLL_S,), daemon=True))
+        if self.worst:
+            tm = self.get_json("/sand_time") or {}
+            self.tz = tm.get("tz") or self.tz  # push the table's own tz, like the clients
+            threads = [threading.Thread(target=f, daemon=True) for f in (self.touch, self.ha, self.app)]
+        else:
+            threads = [threading.Thread(target=self.poller, args=(p,), daemon=True)
+                       for p in APP_POLLERS]
+            threads.append(threading.Thread(target=self.poller, args=(HA_POLL_S,), daemon=True))
         threads += [threading.Thread(target=f, daemon=True) for f in (self.led, self.chaos)]
         for t in threads:
             t.start()
@@ -244,7 +331,8 @@ class Soak:
         verdict = "FAIL" if ALERTS else "CLEAN"
         self.log("INFO", f"soak end [{verdict}]: {c['requests']} requests "
                          f"({c['failures']} failed), {c['led']} led, "
-                         f"{c['pauses']} pauses, {c['reboots']} reboots, "
+                         f"{c['pauses']} pauses, {c['app_sessions']} app sessions, "
+                         f"{c['resyncs']} touch resyncs, {c['reboots']} reboots, "
                          f"{len(ALERTS)} alerts (playlist left looping)")
         return 1 if ALERTS else 0
 
@@ -257,13 +345,15 @@ def main():
     ap.add_argument("--hours", type=float, default=0, help="0 = run until stopped")
     ap.add_argument("--minutes", type=float, default=0, help="shorthand for sub-hour runs")
     ap.add_argument("--outdir", default=None)
+    ap.add_argument("--worst", action="store_true",
+                    help="Touch + Home Assistant + app-session client mix instead of 3 app pollers")
     args = ap.parse_args()
     hours = args.hours or args.minutes / 60
     outdir = args.outdir or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "logs",
         time.strftime("realistic_%Y%m%d_%H%M"))
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
-    sys.exit(Soak(args.base, outdir, args.playlist).run(hours))
+    sys.exit(Soak(args.base, outdir, args.playlist, args.worst).run(hours))
 
 
 if __name__ == "__main__":

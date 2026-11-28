@@ -144,7 +144,7 @@ namespace WebUI {
         // Exemptions keep the app's lifeline and the safety controls working:
         // the ~1 Hz status poll, and stop/pause/resume (trivial handlers that
         // just post a protocol event).
-        _webserver->setLowHeapGuard(10000, [](const String& uri) {
+        _webserver->setLowHeapGuard(12000, [](const String& uri) {
             if (uri == "/sand_status" || uri == "/sand_stop" || uri == "/sand_pause" || uri == "/sand_resume") {
                 return true;
             }
@@ -161,7 +161,7 @@ namespace WebUI {
         // waiting client); in a genuine crater — measured live: connection
         // pileups behind a multi-MB /sd/ transfer took the heap floor to
         // 3.3 KB — shedding at the socket is all the board can still afford.
-        _webserver->setHardHeapFloor(6000);
+        _webserver->setHardHeapFloor(8000);
         // No file upload while a job runs (DW fork, see setUploadGate()): the
         // body is read whole in this (poller) task, which is also the one that
         // hands the running job its next line, so the ball stopped until the
@@ -192,7 +192,7 @@ namespace WebUI {
 #endif
 
         //here the list of headers to be recorded
-        const char* headerkeys[]   = { "If-None-Match", "X-Sand-Key", "Range" };
+        const char* headerkeys[]   = { "If-None-Match", "X-Sand-Key", "Range", "Accept-Encoding" };
         size_t      headerkeyssize = sizeof(headerkeys) / sizeof(char*);
         _webserver->collectHeaders(headerkeys, headerkeyssize);
 
@@ -489,6 +489,7 @@ namespace WebUI {
         WiFiClient  out       = _webserver->client();
         size_t      remaining = len;
         uint32_t    chunks    = 0;
+        int         drainBudget = 1000;  // ms of backpressure this stream may spend
         while (remaining) {
             // Shed THIS transfer under heap pressure: the stream itself
             // allocates nothing (static buf), but while it runs the
@@ -497,6 +498,14 @@ namespace WebUI {
             // cratered a live table to 3.3 KB free.  A truncated body fails
             // the client's length/hash check and is retried with backoff, by
             // which time the queue has drained.
+            // First give the TX buffers already queued a chance to drain
+            // (backpressure), and only abort if the heap stays low.  The wait
+            // budget is per STREAM (1 s): this task also feeds the running job,
+            // so a heap hovering under the mark must not stall it chunk after chunk.
+            while (drainBudget > 0 && xPortGetFreeHeapSize() < 16000) {
+                delay(5);
+                drainBudget -= 5;
+            }
             if (xPortGetFreeHeapSize() < 12000) {
                 log_debug("Aborting file stream: low heap");
                 break;
@@ -1365,6 +1374,30 @@ namespace WebUI {
             // clients stack ~2 KB of lwIP buffers each — on a weak link with
             // several pollers that pileup, not the bytes, is what craters the
             // heap.  Ranged pulls let the status polls interleave between chunks.
+            // A gzipped copy (/patterns/index.json.gz, pushed by the host after
+            // index.json) is ~6x smaller: fewer TX buffers in flight and a far
+            // shorter deaf spell.  Only for a whole-file GET from a client that
+            // accepts gzip -- a byte range of a gzip stream is useless to a
+            // client that decodes transparently.  Uploading index.json deletes
+            // the .gz (see the upload handler), so it is never stale.
+            if (!_webserver->hasHeader("Range") && strstr(_webserver->header("Accept-Encoding").c_str(), "gzip")) {
+                FileStream* gz = nullptr;
+                try {
+                    gz = new FileStream(std::string(SandApi::patternManifestPath()) + ".gz", "r", "sd");
+                } catch (...) {
+                    gz = nullptr;
+                }
+                if (gz) {
+                    size_t gsize = gz->size();
+                    _webserver->sendHeader("Content-Encoding", "gzip");
+                    _webserver->sendHeader("Vary", "Accept-Encoding");
+                    _webserver->setContentLength(gsize);
+                    _webserver->send(200, "application/json", "");
+                    streamOpenFile(gz, gsize);
+                    delete gz;
+                    return;
+                }
+            }
             FileStream* file = nullptr;
             try {
                 file = new FileStream(SandApi::patternManifestPath(), "r", "sd");
@@ -2344,6 +2377,14 @@ namespace WebUI {
             // /sand_patterns ETag; the next request recomputes it.
             if (pathname.find("/patterns/") != std::string::npos) {
                 SandApi::invalidatePatternsEtag();
+            }
+            // A new index.json makes any gzipped copy stale: drop it, so
+            // /sand_patterns serves the plain file until the host pushes a
+            // fresh .gz (always after index.json).
+            const std::string manifest = SandApi::patternManifestPath();  // fpath() may carry the /sd prefix
+            if (pathname.size() >= manifest.size() && pathname.compare(pathname.size() - manifest.size(), manifest.size(), manifest) == 0) {
+                std::error_code gzec;
+                stdfs::remove(FluidPath { std::string(SandApi::patternManifestPath()) + ".gz", "sd", gzec }, gzec);
             }
         } else {
             _upload_status = UploadStatus::FAILED;

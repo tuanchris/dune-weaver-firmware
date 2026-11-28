@@ -98,13 +98,13 @@ the WebSocket for a *single* "active controller" that wants smooth high-rate liv
 | Endpoint | Returns |
 |----------|---------|
 | `GET /sand_status` | status object (schema below) |
-| `GET /sand_patterns` | JSON array of pattern paths (`.thr`, and plain G-code `.gcode`/`.gc`/`.nc`). **If `/patterns/index.json` (a prebuilt manifest) exists, it is served verbatim** — a fast single-file read of the full recursive catalog (paths relative to `/patterns`, e.g. `custom_patterns/x.thr`; run via `$Sand/Run=/patterns/<path>`). Generate it on the host and upload to the card whenever patterns change (see COMMANDS.md); since v0.2.3 an uploaded pattern adds itself to it (see Upload). **Without a manifest** it falls back to a non-recursive top-level listing (subfolders omitted — enumerating the ~1000-file nested library on the slow SD froze the single-threaded server). Chunked/streamed. **Conditional GET**: when a manifest is present the response carries an `ETag` (a content hash) and `Cache-Control: no-cache`; send it back as `If-None-Match: <etag>` and an unchanged catalog answers **`304 Not Modified`** with no body instead of re-streaming the whole manifest. Clients that re-read the catalog on every launch/table-switch should cache the ETag and revalidate — the repeated full downloads, colliding with an app's launch connection burst, are what pushed the heap-tight board into low-memory shedding. The ETag changes whenever the manifest is re-uploaded; the live-listing fallback has no ETag (always `200`). **Ranged GET**: when the manifest is served the response carries `Accept-Ranges: bytes` and honors a single `Range:` header (`a-b`, `a-`, `-n`) with **`206`** + `Content-Range`, so a client can pull a large catalog in bounded windows instead of one multi-second transfer that leaves the single-threaded server deaf while pollers stack behind it (the live-listing fallback is not seekable — no Range). **Load-shedding**: a *revalidation* (a conditional GET carrying `If-None-Match`) is exempt from the low-heap `503` guard so the library stays usable on a stressed board; a *cold* full GET is sheddable (`503 busy: low memory`) — retry with backoff or ranged pulls |
+| `GET /sand_patterns` | JSON array of pattern paths (`.thr`, and plain G-code `.gcode`/`.gc`/`.nc`). **If `/patterns/index.json` (a prebuilt manifest) exists, it is served verbatim** — a fast single-file read of the full recursive catalog (paths relative to `/patterns`, e.g. `custom_patterns/x.thr`; run via `$Sand/Run=/patterns/<path>`). Generate it on the host and upload to the card whenever patterns change (see COMMANDS.md); since v0.2.3 an uploaded pattern adds itself to it (see Upload). **Without a manifest** it falls back to a non-recursive top-level listing (subfolders omitted — enumerating the ~1000-file nested library on the slow SD froze the single-threaded server). Chunked/streamed. **Conditional GET**: when a manifest is present the response carries an `ETag` (a content hash) and `Cache-Control: no-cache`; send it back as `If-None-Match: <etag>` and an unchanged catalog answers **`304 Not Modified`** with no body instead of re-streaming the whole manifest. Clients that re-read the catalog on every launch/table-switch should cache the ETag and revalidate — the repeated full downloads, colliding with an app's launch connection burst, are what pushed the heap-tight board into low-memory shedding. The ETag changes whenever the manifest is re-uploaded; the live-listing fallback has no ETag (always `200`). **Ranged GET**: when the manifest is served the response carries `Accept-Ranges: bytes` and honors a single `Range:` header (`a-b`, `a-`, `-n`) with **`206`** + `Content-Range`, so a client can pull a large catalog in bounded windows instead of one multi-second transfer that leaves the single-threaded server deaf while pollers stack behind it (the live-listing fallback is not seekable — no Range). **Load-shedding**: a *revalidation* (a conditional GET carrying `If-None-Match`) is exempt from the low-heap `503` guard so the library stays usable on a stressed board; a *cold* full GET is sheddable (`503 busy: low memory`) — retry with backoff or ranged pulls. **gzip** (v0.2.10): if `/patterns/index.json.gz` exists, a whole-file GET with `Accept-Encoding: gzip` gets it with `Content-Encoding: gzip` (+`Vary: Accept-Encoding`, same `ETag`) — ~7x smaller (58 KB → 7.8 KB on a 1080-pattern library). A `Range` request always gets the plain file. Uploading `index.json` **deletes** `index.json.gz`, so a host must push the `.gz` *after* the `.json`; until it does, the plain file is served |
 | `GET /sand_playlists` | JSON array of `.txt` files in the top level of `/playlists` (non-recursive) |
 | `GET /sand_settings` | JSON object of app settings (speed, homing mode, LED, playlist, quiet hours), values as strings. Also `"LED/Palettes"`: read-only palette count (not a setting); absent on firmware before WLED's palettes |
 | `GET /sand_time` | wall clock `{epoch, synced, local, tz}`. `?epoch=<unix>` sets the clock (app auto-sync / AP mode); `?tz=<POSIX>` sets + persists the timezone. Safe mid-run: the zone applies immediately and the (idle-gated) NVS write is deferred to the return to idle. Also surfaced in `/sand_status` under `time` |
 | `GET /sand_bootlog` | plain-text boot log (the `$SS` startup log). Stored in RTC RAM: after a **panic** reset it still holds the *previous* boot's log (first line says so), making it the on-device crash breadcrumb. Cleared by a power cycle |
 | `GET /sand_log` | plain-text rolling session log — the last ~8 KB of runtime log lines, each prefixed with `[+<uptime seconds>]`. This is where playlist end reasons ("playlist: … canceled by alarm"), SD errors, and alarms land on a headless table. RAM-only: lost on reboot (use `/sand_bootlog` + `last_reset` for crashes) |
-| `GET /sand_coredump` | JSON crash report from the coredump flash partition, written on any panic **including a task-WDT hang** (the firmware panics deliberately after ~120 s of a wedged core task, so hangs self-reboot and self-document). `{present, task, pc, backtrace:[…], bt_corrupted, elf_sha256}` — decode with `xtensa-esp32-elf-addr2line -pfiaC -e firmware.elf <addrs>` against the matching build. `?erase=1` clears it. Persists across reboots until erased/overwritten |
+| `GET /sand_coredump` | (Through v0.2.9 this always answered `present:false`: an upstream stub no-op'd the dump. Real since v0.2.10.) JSON crash report from the coredump flash partition, written on any panic **including a task-WDT hang** (the firmware panics deliberately after ~120 s of a wedged core task, so hangs self-reboot and self-document). `{present, task, pc, backtrace:[…], bt_corrupted, elf_sha256}` — decode with `xtensa-esp32-elf-addr2line -pfiaC -e firmware.elf <addrs>` against the matching build. `?erase=1` clears it. Persists across reboots until erased/overwritten |
 
 These are read-only, fast, and skip the block-during-motion gate, so clients keep reading while a pattern
 runs. The `$Sand/Status` / `$Sand/Patterns` / `$Sand/Playlists` **commands** return the same data but only
@@ -402,11 +402,16 @@ allocation or an SD remount:
   boot-lifetime minimum and `M` was sampled live at print time — two different instants, which
   produced impossible readings like `2452 bytes, largest 65524`, and only the single deepest
   dip of the whole boot was ever reported.)*
-- **largest block < 10 KB** — non-exempt routes get **503** `busy: low memory` before the
+- **largest block < 12 KB** — non-exempt routes get **503** `busy: low memory` before the
   handler runs; `/sand_status`, stop/pause/resume, and a `/sand_patterns` *revalidation*
   (conditional GET with `If-None-Match`) still work.
-- **largest block < 6 KB** — new connections are RST-closed at accept, before the request is
+- **largest block < 8 KB** — new connections are RST-closed at accept, before the request is
   read (no route is exempt — parsing itself costs heap the board no longer has). Back off and retry.
+  The same happens for **2 s after any failed allocation** (the board's emergency window, see
+  `$Net/Filter` below), even if the heap has already bounced back.
+- **free heap < 14 KB** — responses slow down instead of failing: each write waits (up to
+  200 ms, 1 s per request) for queued TX buffers to drain, and a `/sand_patterns` stream waits
+  up to 1 s in total before it gives up below 12 KB. Expect a slower response, not an error.
 
 ### Upload
 `POST /upload` (SD) multipart: the multipart **filename carries the full destination path**
@@ -469,11 +474,34 @@ firmware `fopen` won't, so clients targeting them should `createdir` first when 
 into a new subfolder (`createdir` on an existing dir answers 500 — treat as success).
 
 ### Low-memory load shedding (any route)
-When free heap drops below ~10 KB, EVERY route except `/sand_status`, `/sand_stop`,
+When the largest free block drops below ~12 KB, EVERY route except `/sand_status`, `/sand_stop`,
 `/sand_pause`, and `/sand_resume` answers **503** plain-text `busy: low memory` instead of
 running its handler (a stalled handler used to wedge the whole single-threaded server).
 Clients should back off and retry in a few seconds; the status poll keeps working so the
 app can tell the table is still alive.
+
+## Network protection (v0.2.10)
+
+The station's RX path runs through the firmware's own hook (WiFi STA only; the setup
+hotspot is untouched):
+
+- **`$Net/Filter=ON|OFF`** (NVS, default **ON**) rate-limits traffic that measurably costs
+  heap: ICMP echo 10/s, new TCP connections to :80/:23 30/s, UDP other than DHCP/DNS/NTP/mDNS
+  50/s, IPv4 fragments 20/s (bursts allowed). When free heap is under 12 KB, or for 2 s after
+  any allocation failed, only frames that help the heap recover are admitted: ARP,
+  segments of established TCP connections, and DHCP/DNS/NTP replies.
+- **`$Net/FilterStats`** prints `passed/dropped` per class, `emergency_dropped`,
+  `rx_frames` and `alloc_failures`.
+- A **liveness watchdog** always runs, filter on or off. If no frame arrives for 60 s while
+  the station reports connected, it ARPs the gateway. After a further 10 s of silence it
+  reconnects, and if the link is still dead 60 s after that it restarts (never during
+  homing). It logs `WiFi: no frames for N s while connected; reconnecting` and
+  `WiFi: link still dead after a reconnect; restarting`.
+
+**Crash recovery.** One panic no longer drops the table into `Default (Test Drive)`:
+the board reboots into its real config (log: `Restarted after a panic; loading the
+configuration`, `/sand_status` `last_reset:"panic"`). Only a **second panic in a row**, with no
+healthy 10 minutes between them, falls back to Test Drive, which keeps crash-loop protection.
 
 ## Firmware update (OTA)
 

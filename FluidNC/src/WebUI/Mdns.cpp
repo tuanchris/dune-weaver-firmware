@@ -5,6 +5,7 @@
 #include "Mdns.h"
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include "src/HeapReserve.h"
 
 namespace WebUI {
     EnumSetting* Mdns::_enable;
@@ -192,7 +193,7 @@ namespace WebUI {
         const uint32_t free_heap = xPortGetFreeHeapSize();
 
         if (_running) {
-            if (free_heap < MDNS_SHED_FLOOR) {
+            if (free_heap < MDNS_SHED_FLOOR || dw_heap_emergency()) {  // or an allocation just failed
                 stopResponder();
                 _shed    = true;
                 _shed_ms = now;
