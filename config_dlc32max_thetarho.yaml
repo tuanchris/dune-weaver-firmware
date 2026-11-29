@@ -2,8 +2,8 @@
 # Bring-up config. Pin map comes from the FluidNC wiki page for this board and
 # from a working community config; MKS does not publish a schematic.
 # Differences from the DLC32 V2.1 config: no i2so shift register (step/dir are
-# direct GPIO), and the LED strip moves off gpio.18 (which is the RJ11 uart1
-# RXD here) onto gpio.2, the laser TTL output.
+# direct GPIO), and the LED strip is on gpio.2, the laser TTL output, instead
+# of the V2.1's gpio.32 (gpio.18 is the RJ11 uart1 RXD here).
 # Verified on hardware 2026-08-06: SD mounts, both axes jog, both limit
 # switches read, homing completes. The values below include the calibration
 # found on the bench - theta's direction pin is inverted (gpio.15:low) and rho

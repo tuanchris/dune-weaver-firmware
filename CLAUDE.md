@@ -34,9 +34,12 @@ table exists: the **DWG "Desert Compass"**.)
   `$Sand/HomingMode` + `$Sand/ThetaOffset`, preferred over raw `$H` which always
   does sensor homing; `after_homing` re-centers to 0,0). Crash/sensorless homing
   is **not** implemented.
-- **LEDs**: 49 WS2812 on `gpio.18`, color order **RGB**, via RMT (channel 6 with 2
-  memory blocks — refill-ISR slack against LED flicker). (`uart1` was removed to
-  free gpio.18.) `num_leds` in config.yaml is only the **default** of the NVS
+- **LEDs**: 49 WS2812 on `gpio.32`, the S pin of the J18 TTL header (owner,
+  2026-11-28; the strip's 12 V and GND go on the same header), color order
+  **RGB**, via RMT (channel 6 with 2 memory blocks — refill-ISR slack against
+  LED flicker). Tables wired before then use `gpio.18` on EXP2, which still
+  works. (`uart1` was removed to free gpio.18.) `num_leds` in config.yaml is
+  only the **default** of the NVS
   `$LED/Count` (the app sets the count there; it resizes on the next frame), so
   editing the file does nothing on a table whose count was set — same shape as
   `hostname`/`$Hostname`. `color_order` is likewise only the default of the NVS

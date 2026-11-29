@@ -183,7 +183,7 @@ playlist:
   clear_from_out: /patterns/clear_from_out.thr
   clear_sideway: /patterns/clear_sideway.thr
 leds:
-  data_pin: gpio.18
+  data_pin: gpio.32
   num_leds: 49
   color_order: RGB
   frame_ms: 33

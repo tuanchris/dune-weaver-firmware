@@ -189,11 +189,11 @@ playlist:
   clear_from_in: /patterns/wipe_in.gcode
   clear_from_out: /patterns/wipe_out.gcode
   clear_sideway: /patterns/wipe_sideway.gcode
-# ADJUST num_leds (and the pin if not a DLC32 with the strip on the
-# uart1 header net); delete this whole section if the table has no
-# LEDs.
+# ADJUST num_leds (and the pin if not a DLC32 with the strip on the S
+# pin, IO32, of the J18 TTL header); delete this whole section if the
+# table has no LEDs.
 leds:
-  data_pin: gpio.18
+  data_pin: gpio.32
   num_leds: 49
   color_order: RGB
   frame_ms: 33
