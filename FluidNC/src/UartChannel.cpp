@@ -108,10 +108,16 @@ size_t UartChannel::timedReadBytes(char* buffer, size_t length, TickType_t timeo
     // It is likely that _queue will be empty because timedReadBytes() is only
     // used in situations where the UART is not receiving GCode commands
     // and Grbl realtime characters.
+    // DW fork: remlen must count down here.  Upstream v3.9.5 never decremented
+    // it, so every queued byte was copied into a caller's buffer of `length`
+    // bytes: XModem's 1-byte _inbyte read, with the poller having queued the
+    // host's replies, overwrote xmodem_send's spilled return address
+    // (IllegalInstruction on return).  Fixed the same way upstream.
     size_t remlen = length;
     while (remlen && _queue.size()) {
         *buffer++ = _queue.front();
         _queue.pop();
+        --remlen;
     }
 
     int res = _uart->timedReadBytes(buffer, remlen, timeout);

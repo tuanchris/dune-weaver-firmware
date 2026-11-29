@@ -151,6 +151,13 @@ works). Config: `config_dlc32max_thetarho.yaml`.
 - **Flash over USB**: `pio run -e sandtable -t upload --upload-port /dev/cu.usbserial-8320`
   (~2 min; board then needs ~25-30 s to rejoin WiFi). The port is often grabbed by a
   Chrome **Web Serial** tab — if "port busy", ask the user to close it.
+  The reverse trap gives **no** error: a second opener succeeds and the two
+  split the byte stream (holes in both logs; the installer's XModem config read
+  fails with retransmits). Known silent co-openers: a leftover
+  `serial_logger*.py` soak capture, and the **AgentDeck bridge** daemon
+  (launchd `dev.agentdeck.daemon`), which opens every `cu.usbserial-*` as its
+  display and streams JSON lines the table runs as G-code (`error:9`). Check
+  `lsof /dev/cu.usbserial-*` before any USB session.
 - **Edit config.yaml without USB**: it lives on littlefs; upload over HTTP with
   `POST /files` (multipart: `path=/`, `<name>S`=size, `<name>`=bytes). Always pull the
   live config first (`GET /config.yaml`), back it up, make a minimal diff.
