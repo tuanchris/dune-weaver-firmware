@@ -89,3 +89,76 @@ TEST(PatternManifest, Contains) {
     }
     EXPECT_FALSE(found("", "a.thr", 64));
 }
+
+namespace {
+    // Run removeAll() on `file` in a real FILE* (ftruncate and all); "<failed>" on -1.
+    std::string removed(const std::string& file, const std::string& key, size_t cap = 512, int* count = nullptr) {
+        FILE* f = tmpfile();
+        fwrite(file.data(), 1, file.size(), f);
+        fflush(f);
+        std::string buf(cap, '\0');
+        int         n = removeAll(f, quoted(key), &buf[0], cap);
+        if (count) *count = n;
+        fseek(f, 0, SEEK_END);
+        std::string out(size_t(ftell(f)), '\0');
+        fseek(f, 0, SEEK_SET);
+        out.resize(fread(&out[0], 1, out.size(), f));
+        fclose(f);
+        return n < 0 ? "<failed>" : out;
+    }
+}
+
+TEST(PatternManifest, RemovesInPlace) {
+    EXPECT_EQ(removed("[\"a.thr\",\"b.thr\",\"c.thr\"]", "a.thr"), "[\"b.thr\",\"c.thr\"]");
+    EXPECT_EQ(removed("[\"a.thr\",\"b.thr\",\"c.thr\"]", "b.thr"), "[\"a.thr\",\"c.thr\"]");
+    EXPECT_EQ(removed("[\"a.thr\",\"b.thr\",\"c.thr\"]", "c.thr"), "[\"a.thr\",\"b.thr\"]");
+    EXPECT_EQ(removed("[\"a.thr\"]", "a.thr"), "[]");
+    EXPECT_EQ(removed("[\"a.thr\"]\n", "a.thr"), "[]\n");
+    // Pretty-printed: still an array, whitespace left where it was.
+    EXPECT_EQ(removed("[\n  \"a.thr\",\n  \"b.thr\"\n]\n", "b.thr"), "[\n  \"a.thr\"\n]\n");
+    EXPECT_EQ(removed("[\n  \"a.thr\",\n  \"b.thr\"\n]\n", "a.thr"), "[\n  \n  \"b.thr\"\n]\n");
+    // Exact names only, every copy of one.
+    std::string file = "[\"owl.thr\",\"custom/owl.thr\",\"owl.thr.bak\",\"x/owl.thr\",\"owl.thr\"]";
+    int         n    = 0;
+    EXPECT_EQ(removed(file, "owl.thr", 512, &n), "[\"custom/owl.thr\",\"owl.thr.bak\",\"x/owl.thr\"]");
+    EXPECT_EQ(n, 2);
+    EXPECT_EQ(removed(file, "custom/owl.thr"), "[\"owl.thr\",\"owl.thr.bak\",\"x/owl.thr\",\"owl.thr\"]");
+    EXPECT_EQ(removed(file, "wl.thr", 512, &n), file);
+    EXPECT_EQ(n, 0);
+    EXPECT_EQ(removed("[\"a\\\"b.thr\",\"c.thr\"]", "a\"b.thr"), "[\"c.thr\"]");  // escaped quote
+}
+
+TEST(PatternManifest, RemovesFromALongCatalog) {
+    std::string big = "[";
+    for (int i = 0; i < 2000; ++i) big += std::string(i ? "," : "") + "\"custom_patterns/pattern-" + std::to_string(i) + ".thr\"";
+    big += "]";
+    for (size_t cap : { size_t(40), size_t(512) }) {  // 40: every window straddles an entry
+        for (int i : { 0, 1, 999, 1998, 1999 }) {
+            std::string q    = "\"custom_patterns/pattern-" + std::to_string(i) + ".thr\"";
+            size_t      at   = big.find(q);
+            std::string want = i == 1999 ? big.substr(0, at - 1) + "]" : big.substr(0, at) + big.substr(at + q.size() + 1);
+            EXPECT_EQ(removed(big, "custom_patterns/pattern-" + std::to_string(i) + ".thr", cap), want) << i << " " << cap;
+        }
+    }
+}
+
+TEST(PatternManifest, LeavesWhatIsntACatalogElement) {
+    int n = 0;
+    EXPECT_EQ(removed("{\"a.thr\":1}", "a.thr", 512, &n), "{\"a.thr\":1}");
+    EXPECT_EQ(n, 0);
+    EXPECT_EQ(removed("\"a.thr\"", "a.thr", 512, &n), "\"a.thr\"");
+    EXPECT_EQ(n, 0);
+    EXPECT_EQ(removed("", "a.thr", 512, &n), "");
+    EXPECT_EQ(n, 0);
+}
+
+TEST(PatternManifest, Cut) {
+    size_t from = 0, to = 0;
+    std::string w = "xx,\"b.thr\",yy";  // a window from the middle of a big file
+    EXPECT_TRUE(cut(w, 1000, 1003, 7, from, to));
+    EXPECT_EQ(from, 1003u);
+    EXPECT_EQ(to, 1011u);
+    EXPECT_FALSE(cut("\"b.thr\",yy", 1000, 1000, 7, from, to));  // can't see what precedes it
+    EXPECT_FALSE(cut(",\"b.thr\"", 1000, 1001, 7, from, to));     // nor what follows
+    EXPECT_FALSE(cut("[\"b.thr\":1]", 0, 1, 7, from, to));          // an object key
+}

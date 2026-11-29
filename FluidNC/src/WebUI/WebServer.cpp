@@ -1906,6 +1906,40 @@ namespace WebUI {
         }
     }
 
+    // A pattern deleted from the card leaves /patterns/index.json too, cut out in
+    // place (PatternManifest::removeAll), so no client has to read and re-upload
+    // the whole catalog after a delete (~58 KB each way on a full card). Like
+    // addToManifest, only when the card has one.
+    static void dropFromManifest(const std::string& pathname) {
+        std::string key = PatternManifest::keyFor(pathname);
+        if (key.empty()) {
+            return;
+        }
+        std::error_code ec;
+        FluidPath       manifest { "/patterns/index.json", sdName, ec };
+        if (ec) {
+            return;
+        }
+        FILE* f = fopen(manifest.c_str(), "r+");
+        if (!f) {
+            return;
+        }
+        // 2 KB while the heap has it: the cut moves the rest of the file up,
+        // and 512-byte steps took ~0.9 s for an entry at the front of 58 KB.
+        char                    small[512];
+        std::unique_ptr<char[]> big(new (std::nothrow) char[2048]);
+        int  removed = PatternManifest::removeAll(f, PatternManifest::quoted(key), big ? big.get() : small, big ? 2048 : sizeof(small));
+        bool ok      = (fclose(f) == 0) && removed >= 0;
+        if (removed != 0) {
+            SandApi::invalidatePatternsEtag();
+        }
+        if (!ok) {
+            log_warn("index.json: could not remove " << key << " (a read or write failed)");
+        } else if (removed > 0) {
+            log_info("index.json: removed " << key);
+        }
+    }
+
     void Web_Server::handleFileOps(const char* fs) {
         //this is only for admin and user
         if (is_authenticated() == AuthenticationLevel::LEVEL_GUEST || !sandKeyOk()) {
@@ -1970,6 +2004,13 @@ namespace WebUI {
                 if (stdfs::remove(fpath / filename, ec)) {
                     sstatus = filename + " deleted";
                     HashFS::delete_file(fpath / filename);
+                    if (fpath.isSD()) {
+                        try {
+                            dropFromManifest((fpath / filename).string());
+                        } catch (...) {  // out of memory: costs the entry, never the board
+                            log_warn("index.json: out of memory removing " << filename);
+                        }
+                    }
                 } else {
                     sstatus = "Cannot delete ";
                     sstatus += filename + " " + ec.message();

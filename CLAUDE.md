@@ -372,10 +372,13 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   the `Web server stalled with pending connections` warning that followed is the after-effect.
   Failing the upload in its callback is NOT enough: the parser still drains the whole body.
   Uploading during play needs the job feed off the poller task first.
-- **Uploads keep `/patterns/index.json` in step** (`PatternManifest.h`, tested):
-  a complete pattern upload appends its key in place (the final `]` becomes
+- **Uploads and deletes keep `/patterns/index.json` in step** (`PatternManifest.h`,
+  tested): a complete pattern upload appends its key in place (the final `]` becomes
   `,"<key>"]`) after a streamed search for it, never a parse/rewrite of the
-  ~20 KB file (heap). ~0.1 s per upload. Only when the manifest exists.
+  ~20-60 KB file (heap). ~0.1 s per upload. A pattern `action=delete` cuts its entry
+  (and one comma) out in place: the rest of the file moves up through a 2 KB buffer
+  and `ftruncate` cuts it short (`removeAll`; on DWMP's 58 KB manifest ~0.2 s near the
+  end, ~0.7 s at the front). Only when the manifest exists.
 
 - **An internal-flash write (NVS, littlefs) concurrent with stepping used to
   panic the board** — `Guru Meditation … Cache disabled but cached memory
