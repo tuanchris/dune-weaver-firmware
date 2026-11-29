@@ -82,6 +82,7 @@ void heapCheckTask(void* pvParameters) {
 
 void AllChannels::init() {
     registration(&startupLog);  // Early startup messages for $SS
+    RingLog::boot();            // keep or clear the previous session's lines first
     registration(&ringLog);     // Rolling session log for /sand_log; never deregistered
 }
 

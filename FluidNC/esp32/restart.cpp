@@ -3,6 +3,35 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 
+// esp_reset_reason() distinguishes crashes (panic/watchdog/brownout) from a
+// normal power-up; this is the app's only reboot witness on a headless table.
+const char* restart_reason_name() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:
+            return "power_on";
+        case ESP_RST_EXT:
+            return "external";
+        case ESP_RST_SW:
+            return "software";
+        case ESP_RST_PANIC:
+            return "panic";
+        case ESP_RST_INT_WDT:
+            return "int_wdt";
+        case ESP_RST_TASK_WDT:
+            return "task_wdt";
+        case ESP_RST_WDT:
+            return "wdt";
+        case ESP_RST_DEEPSLEEP:
+            return "deepsleep";
+        case ESP_RST_BROWNOUT:
+            return "brownout";
+        case ESP_RST_SDIO:
+            return "sdio";
+        default:
+            return "unknown";
+    }
+}
+
 void restart() {
     esp_restart();
     while (1) {}

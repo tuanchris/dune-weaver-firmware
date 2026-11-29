@@ -47,8 +47,15 @@ curl "$B/sand_playlists"     # JSON array of /playlists/*.txt
 curl "$B/sand_settings"      # JSON of all app settings (speed, LED, playlist, quiet hours)
 curl "$B/sand_bootlog"       # plain-text boot log ($SS); after a PANIC reset it still holds the
                              #   previous boot's log (RTC RAM) -> the on-device crash breadcrumb
-curl "$B/sand_log"           # rolling session log (last ~8KB, [+uptime_s] prefixed): playlist end
-                             #   reasons, SD errors, alarms. RAM-only, lost on reboot
+curl "$B/sand_log"           # rolling session log (last ~8KB, "[+uptime_s] @epoch" once the clock is set): playlist end
+                             #   reasons, SD errors, alarms. Sessions before a warm reset (panic,
+                             #   watchdog, $Bye, OTA) come first, as "prev [+N] ..." lines above a
+                             #   "=== reboot (<reason>) ===" line; a power cycle clears them
+curl "$B/crash-0.log"        # the log from before the last panic/watchdog/brownout reset, saved to
+                             #   littlefs at the next boot (crash-1.log, crash-2.log = older); 404 = none
+curl "$B/command?plain=\$Log/SD=ON"   # also append the log to the SD card (default OFF), at idle only,
+curl "$B/sd/logs/dw.log"     #   at most once a minute; rotates at 256 KB to dw.1.log. Survives power
+                             #   cuts, but a cut DURING an append can damage the card's FAT
 curl "$B/sand_coredump"      # last crash: task, PC, backtrace addrs (survives reboot; ?erase=1 clears; empty through v0.2.9)
 # decode: ~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-addr2line \
 #           -pfiaC -e .pio/build/sandtable/firmware.elf <backtrace addrs>
@@ -544,10 +551,9 @@ curl "$B/command?plain=\$/macros/startup_line0"   # read a config value at runti
 
 When `$Sand/Password` is set, **control** routes need the key (`?key=` or an
 `X-Sand-Key` header) and answer **401** without it; **reads stay open**
-(`/sand_status`, `/sand_patterns`, logs, `/wifi_status`, file downloads). Telnet
-is **off by default** (`$Telnet/Enable=ON` to enable) and refuses clients while
-locked; ArduinoOTA needs the same password (applies on next
-boot). Serial over USB is never gated — that's the recovery path. Full route
+(`/sand_status`, `/sand_patterns`, logs, `/wifi_status`, file downloads). HTTP is
+the only network control surface (no telnet, no espota). Serial over USB is never
+gated — that's the recovery path. Full route
 split: API.md → "Security / constraints".
 
 ```bash
@@ -658,16 +664,11 @@ The firmware may pause discovery on its own under memory pressure — look for
 
 ---
 
-## Live status stream (single client, WebSocket on port 82)
+## Live status
 
-```
-$RI=<ms>   set this channel's auto-report interval (min 50ms) -> <state|MPos:...> frames
-?          one-shot status report
-```
-
+No stream: poll `/sand_status` (~1 Hz; see POLLING.md). The table has no WebSocket.
 App rule of thumb: read via `/sand_*`, act via `/command` + `/sand_*` routes, fetch
-files via `/sd/...` (all stateless/multi-client); reserve the WebSocket for one
-"active controller" wanting smooth high-rate live status.
+files via `/sd/...` (all stateless/multi-client).
 
 ---
 
@@ -677,4 +678,4 @@ files via `/sd/...` (all stateless/multi-client); reserve the WebSocket for one
   server** (needs a physical reset). Use `/sand_patterns` instead.
 - **Raw realtime/control bytes in the `/command` query** (e.g. `%9F`, `%18`) — a
   high byte breaks the URL parser and **wedges the single-threaded web server**.
-  Use the dedicated routes (`/sand_stop`, `/sand_pause`, `/sand_feed`) or the WebSocket.
+  Use the dedicated routes (`/sand_stop`, `/sand_pause`, `/sand_feed`).

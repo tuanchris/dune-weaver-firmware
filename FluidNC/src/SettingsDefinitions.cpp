@@ -108,8 +108,9 @@ void make_settings() {
     theta_offset = holdOk(new IntSetting("Theta zero offset (deg)", EXTENDED, WG, NULL, "Sand/ThetaOffset", 0, -360, 360));
 
     // Sand API password (see SettingsDefinitions.h).  Enforced by the HTTP
-    // control routes (WebServer.cpp), telnet accept (TelnetServer.cpp) and
-    // ArduinoOTA (OTA.cpp); deliberately NOT in /sand_settings' key list.
+    // control routes (WebServer.cpp), the only network control surface (no
+    // telnet or espota in this build); deliberately NOT in /sand_settings'
+    // key list.
     // holdOk: locking/unlocking the API touches nothing the paused job uses,
     // and the app's Security card sits in the same Settings screen as the
     // playlist/LED ones.

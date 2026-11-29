@@ -25,8 +25,8 @@ firmware folds all of that onto the ESP32:
 The table holds **no web UI**. It exposes an HTTP API and is driven by clients (a
 phone/desktop/web app, Home Assistant, scripts). Motion is controlled over stateless
 HTTP — `POST`/`GET` to `/command` and the `/sand_*` action routes — and status is
-polled from `/sand_status` (~1 Hz). The WebUI WebSocket is disabled (it raced motion
-on this hardware).
+polled from `/sand_status` (~1 Hz). HTTP is the only network surface: no WebSocket
+(it raced motion on this hardware), no telnet, no espota.
 
 ## Documentation
 

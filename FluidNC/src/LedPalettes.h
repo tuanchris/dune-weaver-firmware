@@ -14,7 +14,9 @@ namespace LedPalettes {
 
     // Id 0 ("default") has no table: each effect keeps its own colors,
     // the hue wheel for the hue-cycling ones. kTables[id - 1] backs id >= 1.
-    constexpr const char* kNames[kCount] = {
+    // inline: one copy in flash, not one per translation unit (Leds.cpp,
+    // WledFxRunner.cpp).
+    inline constexpr const char* kNames[kCount] = {
         "default",
         "ocean",
         "lava",
@@ -85,7 +87,7 @@ namespace LedPalettes {
         "candy2",
     };
 
-    constexpr uint32_t kTables[kCount - 1][16] = {
+    inline constexpr uint32_t kTables[kCount - 1][16] = {
         { 0x191970, 0x00008B, 0x191970, 0x000080, 0x00008B, 0x0000CD, 0x2E8B57, 0x008080, 0x5F9EA0, 0x0000FF, 0x008B8B, 0x6495ED, 0x7FFFD4, 0x2E8B57, 0x00FFFF, 0x87CEFA },  // ocean
         { 0x000000, 0x800000, 0x000000, 0x800000, 0x8B0000, 0x800000, 0x8B0000, 0x8B0000, 0x8B0000, 0x8B0000, 0xFF0000, 0xFFA500, 0xFFFFFF, 0xFFA500, 0xFF0000, 0x8B0000 },  // lava
         { 0x006400, 0x006400, 0x556B2F, 0x006400, 0x008000, 0x228B22, 0x6B8E23, 0x008000, 0x2E8B57, 0x66CDAA, 0x32CD32, 0x9ACD32, 0x90EE90, 0x7CFC00, 0x66CDAA, 0x228B22 },  // forest

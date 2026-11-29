@@ -20,7 +20,6 @@
 #include "NetFilter.h"             // RX filter re-install on reconnect
 #include "CaptiveDns.h"            // stop the responder when the recovery AP comes down
 #include "Mdns.h"                  // re-advertise <hostname>.local after a rename
-#include "TelnetServer.h"          // TelnetServer::port()
 #include "NotificationsService.h"  // notificationsservice
 
 #include <WiFi.h>
@@ -315,7 +314,6 @@ namespace WebUI {
                 j.id_value_object("Available Size for update", formatBytes(flashsize));
                 j.id_value_object("Available Size for LocalFS", formatBytes(localfs_size()));
                 j.id_value_object("Web port", Web_Server::port());
-                j.id_value_object("Data port", TelnetServer::port());
                 j.id_value_object("Hostname", WiFi.getHostname());
             }
 

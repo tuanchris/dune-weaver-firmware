@@ -20,7 +20,8 @@ transition than an abort), alternating with mid-pattern stops:
     board), sent unicast to port 5353 so the LAN is not sprayed
   - verdict: any reboot/panic/wedge alert, plus start-vs-end heap_largest
     decay >25% (catches per-operation leaks without wall-clock time)
-Feed override and motion are restored/stopped when the gate ends.
+Feed override and motion are restored/stopped, and the LEDs switched off,
+when the gate ends.
 
 The household profile is a gentle 1x load for optional long qualification
 runs (new subsystem, framework bump) - not part of the release path.
@@ -190,11 +191,11 @@ class Soak:
         if not host or not self.p["mdns_qps"]:
             return
         # Only queries the table actually ANSWERS cost it anything; queries for
-        # names it does not own are free, so ask for the ones it advertises.
+        # names it does not own are free, so ask for the ones it advertises
+        # (no _telnet._tcp since telnet left the build: it would be free now).
         pkts = []
         for name, qtype in (("_services._dns-sd._udp.local", 12),
-                            ("_http._tcp.local", 12),
-                            ("_telnet._tcp.local", 12)):
+                            ("_http._tcp.local", 12)):
             q = b"".join(bytes([len(l)]) + l.encode() for l in name.split("."))
             pkts.append(struct.pack(">HHHHHH", 0, 0, 1, 0, 0, 0) + q + b"\x00"
                         + struct.pack(">HH", qtype, 1))
@@ -452,9 +453,12 @@ class Soak:
         except KeyboardInterrupt:
             pass
         STOP.set()
-        if self.p["feed_pct"]:  # leave the table idle at normal speed
+        if self.p["feed_pct"]:  # leave the table idle at normal speed, LEDs off
             self.get("/sand_stop")
             self.get("/sand_feed?d=reset")
+            time.sleep(1)  # let an in-flight led() write land first
+            self.get("/sand_led?effect=off")
+            self.log("INFO", "LEDs off for the end of the gate")
         self.heap_trend_verdict()
         never = sorted(self.no_start_names - self.started_names)
         if never:

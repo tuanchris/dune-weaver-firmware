@@ -50,7 +50,8 @@
 #include <cstdio>
 #include <WiFi.h>           // WiFi.getHostname() for the status "hostname"
 #include <sdkconfig.h>      // CONFIG_IDF_TARGET for the status "mcu"
-#include <esp_system.h>     // esp_reset_reason() for "last_reset", esp_read_mac() for "mac"
+#include <esp_system.h>     // esp_read_mac() for "mac"
+#include "Driver/restart.h"  // restart_reason_name() for "last_reset"
 #include <esp_timer.h>      // esp_timer_get_time() for the status "uptime"
 #include <esp_heap_caps.h>  // heap_caps_get_largest_free_block() for "heap_largest"
 #include <vector>
@@ -394,35 +395,6 @@ namespace {
 #endif
 }
 
-// esp_reset_reason() distinguishes crashes (panic/watchdog/brownout) from a
-// normal power-up; this is the app's only reboot witness on a headless table.
-static const char* resetReasonName() {
-    switch (esp_reset_reason()) {
-        case ESP_RST_POWERON:
-            return "power_on";
-        case ESP_RST_EXT:
-            return "external";
-        case ESP_RST_SW:
-            return "software";
-        case ESP_RST_PANIC:
-            return "panic";
-        case ESP_RST_INT_WDT:
-            return "int_wdt";
-        case ESP_RST_TASK_WDT:
-            return "task_wdt";
-        case ESP_RST_WDT:
-            return "wdt";
-        case ESP_RST_DEEPSLEEP:
-            return "deepsleep";
-        case ESP_RST_BROWNOUT:
-            return "brownout";
-        case ESP_RST_SDIO:
-            return "sdio";
-        default:
-            return "unknown";
-    }
-}
-
 const char* SandApi::macAddress() {
     // Burned-in STA MAC, independent of WiFi state (works in AP mode too).
     static char mac[18] = { 0 };
@@ -540,7 +512,7 @@ std::string SandApi::statusJson() {
     // polls.  esp_timer_get_time is 64-bit us, so no millis()-style wrap.
     d.has_sd     = config->_sdCard != nullptr;
     d.sd_ok      = sdOk();
-    d.last_reset = resetReasonName();
+    d.last_reset = restart_reason_name();
     d.uptime     = static_cast<long>(esp_timer_get_time() / 1000000);
 
     // Heap trend: total flat + heap_largest decaying = fragmentation heading
@@ -719,6 +691,7 @@ std::string SandApi::settingsJson() {
         "Playlist/AutostartMode", "Playlist/AutostartShuffle", "Playlist/AutostartPause",
         "Playlist/AutostartPauseFromStart", "Playlist/AutostartClear",
         "Sands/Enabled",   "Sands/Slots",   "Sands/LedOff",   "Sands/FinishPattern",
+        "Log/SD",
     };
     std::vector<std::pair<std::string, std::string>> kv;
     for (const char* k : keys) {

@@ -18,6 +18,7 @@
 #    include "MotionControl.h"
 #    include "Platform.h"
 #    include "StartupLog.h"
+#    include "RingLog.h"  // RingLog::saveCrash() after the localfs mount
 #    include "SandApi.h"  // SandApi::checkSd() boot probe
 #    include "Module.h"
 
@@ -79,6 +80,7 @@ void setup() {
             log_error("Cannot mount a local filesystem");
         } else {
             log_info("Local filesystem type is " << localfsName);
+            RingLog::saveCrash();  // pre-crash log -> crash-0.log, before any motion
         }
 
         config->load();

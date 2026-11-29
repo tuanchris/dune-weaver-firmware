@@ -196,7 +196,7 @@ char activeLine[Channel::maxLine];
 bool pollingPaused = false;
 void polling_loop(void* unused) {
     dw_prime_eh_globals();  // so a bad_alloc here can be thrown at zero heap
-    // Watched by the task WDT: this task runs the web server, telnet, and
+    // Watched by the task WDT: this task runs the web server and
     // playlist sequencing; when it wedged (HTTP refused, table dead until a
     // power cycle) nothing recovered it.  A WDT panic self-reboots and, with
     // the coredump partition, records where it hung.
@@ -206,7 +206,7 @@ void polling_loop(void* unused) {
         esp_task_wdt_reset();
 
         // Every operation the poller performs each pass -- channel input +
-        // realtime dispatch, the whole web server, telnet accept/disconnect,
+        // realtime dispatch, the whole web server,
         // playlist sequencing, mDNS -- runs inside this try.  A std::bad_alloc
         // from a heap crater (network scan burst), or any other escaping throw,
         // would otherwise be an uncaught exception = terminate() = abort() = an

@@ -31,9 +31,9 @@ extern EnumSetting* homing_mode;
 extern IntSetting* theta_offset;
 
 // Sand API password.  Empty (default) = everything open, as before.  Non-empty
-// locks the network control surfaces: HTTP control routes require it
-// (?key=<pw> or X-Sand-Key header -> else 401), telnet refuses clients, and
-// ArduinoOTA (port 3232) requires it.  Reads (/sand_status, /sand_patterns,
+// locks the network control surface: HTTP control routes require it
+// (?key=<pw> or X-Sand-Key header -> else 401).  There is no telnet or
+// espota in this build, so HTTP is the only one.  Reads (/sand_status, /sand_patterns,
 // logs) stay open.  Serial is never gated (physical access = trusted), so a
 // lost password is cleared over USB with $Sand/Password=.
 extern StringSetting* sand_password;

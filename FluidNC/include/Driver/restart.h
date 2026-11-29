@@ -6,3 +6,5 @@ bool restart_was_single_panic();
 // Call regularly: after 10 healthy minutes the panic streak is cleared.
 void restart_note_uptime();
 void restart();
+// esp_reset_reason() as a short name ("panic", "task_wdt", "power_on", ...).
+const char* restart_reason_name();

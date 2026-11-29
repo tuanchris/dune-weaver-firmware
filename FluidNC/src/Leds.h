@@ -17,8 +17,8 @@
       frame_ms: 33         # animation tick, ~30 fps
 
   Runtime control is via NVS-persisted settings, so the strip remembers
-  its state across power cycles and can be driven from serial, WebUI,
-  telnet, or macros:
+  its state across power cycles and can be driven from serial, HTTP
+  (/command, /sand_led), or macros:
     $LED/Effect=<name>     (see effect list below)
     $LED/Palette=<name>    (default, or a palette that recolors the effects)
     $LED/Color=RRGGBB      (primary color, hex)

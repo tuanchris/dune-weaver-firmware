@@ -11,7 +11,6 @@
 
 #include "Mdns.h"
 
-#include <WebSocketsServer.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <StreamString.h>
@@ -19,8 +18,6 @@
 #include <esp_wifi_types.h>
 // #include <ESP32SSDP.h>
 #include "CaptiveDns.h"  // native lwIP captive DNS (replaces arduino DNSServer)
-
-#include "WSChannel.h"
 
 #include "WebClient.h"
 #include "WifiConfig.h"      // wifi_ap_is_fallback() etc. for the setup portal
@@ -35,7 +32,7 @@
 #include "src/FluidPath.h"
 #include "src/JSONEncoder.h"
 #include "src/StartupLog.h"  // StartupLog::dump() for /sand_bootlog
-#include "src/RingLog.h"     // RingLog::dump() for /sand_log
+#include "src/RingLog.h"     // RingLog::dumpRead() for /sand_log
 #include "src/HttpRange.h"   // ranged /sd/ file GETs (preview-shard sync)
 #include "src/Job.h"         // Job::active() to gate OTA while a pattern runs
 #include "src/Report.h"      // git_info for the /updatefw response
@@ -69,8 +66,9 @@ namespace WebUI {
     const int ESP_ERROR_FILE_OP          = 8;
 
     // Last upload failure detail, reported in the /files HTTP response by
-    // handleFileOps.  pushError only reaches the WebSocket, which is disabled
-    // on this headless build, so without this the app just sees "Upload failed".
+    // handleFileOps.  Upstream pushed it to the WebUI WebSocket, which this
+    // headless build does not have, so without this the app just sees
+    // "Upload failed".
     static int         _upload_error_code = 0;
     static std::string _upload_error_msg;
 
@@ -86,8 +84,6 @@ namespace WebUI {
 
     UploadStatus      Web_Server::_upload_status   = UploadStatus::NONE;
     WebServer*        Web_Server::_webserver       = NULL;
-    WebSocketsServer* Web_Server::_socket_server   = NULL;
-    WebSocketsServer* Web_Server::_socket_serverv3 = NULL;
 #ifdef ENABLE_AUTHENTICATION
     AuthenticationIP* Web_Server::_head  = NULL;
     uint8_t           Web_Server::_nb_ip = 0;
@@ -196,16 +192,12 @@ namespace WebUI {
         size_t      headerkeyssize = sizeof(headerkeys) / sizeof(char*);
         _webserver->collectHeaders(headerkeys, headerkeyssize);
 
-        // Sand-table fork: the WebUI WebSockets are intentionally NOT started.
-        // They stream status / read machine, Job and report state from the
-        // poller task concurrently with motion, which races the running pattern
-        // and panics the board (StoreProhibited).  This headless build is driven
-        // entirely by the stateless HTTP API (/sand_* + /command), which any
-        // number of clients can poll safely.  Every use of _socket_server /
-        // _socket_serverv3 below is null-guarded, so leaving them NULL turns the
-        // whole WebSocket path into a no-op.
-        _socket_server   = NULL;
-        _socket_serverv3 = NULL;
+        // Sand-table fork: no WebUI WebSockets (and no WebSockets library).
+        // They streamed status / read machine, Job and report state from the
+        // poller task concurrently with motion, which raced the running pattern
+        // and panicked the board (StoreProhibited).  This headless build is
+        // driven entirely by the stateless HTTP API (/sand_* + /command), which
+        // any number of clients can poll safely.
 
         //events functions
         //_web_events->onConnect(handle_onevent_connect);
@@ -337,16 +329,6 @@ namespace WebUI {
         //        SSDP.end();
 
         Mdns::remove("_http", "_tcp");
-
-        if (_socket_server) {
-            delete _socket_server;
-            _socket_server = NULL;
-        }
-
-        if (_socket_serverv3) {
-            delete _socket_serverv3;
-            _socket_serverv3 = NULL;
-        }
 
         if (_webserver) {
             delete _webserver;
@@ -696,8 +678,8 @@ namespace WebUI {
     // routes only -- reads (/sand_status, /sand_patterns, logs, /wifi_status)
     // stay open so pollers keep working without the key.  The key rides
     // ?key=<pw> or an X-Sand-Key header (collected above).  Serial is never
-    // gated; telnet (TelnetServer.cpp) and ArduinoOTA (OTA.cpp) honor the
-    // same setting, or the HTTP lock would be trivially bypassed on the LAN.
+    // gated.  Telnet and ArduinoOTA are not built, so HTTP is the only
+    // network control surface and this lock covers the LAN.
     bool Web_Server::sandKeyOk() {
         const char* pw = sand_password ? sand_password->get() : "";
         if (!pw || !*pw) {
@@ -725,13 +707,6 @@ namespace WebUI {
         return false;
     }
 
-    // WebUI sends a PAGEID arg to identify the websocket it is using
-    int Web_Server::getPageid() {
-        if (_webserver->hasArg("PAGEID")) {
-            return _webserver->arg("PAGEID").toInt();
-        }
-        return -1;
-    }
     void Web_Server::synchronousCommand(const char* cmd, bool silent, AuthenticationLevel auth_level) {
         if (http_block_during_motion->get() && inMotionState()) {
             _webserver->send(503, "text/plain", "Try again when not moving\n");
@@ -792,15 +767,6 @@ namespace WebUI {
             webClient.write(nullptr, 0);
         }
         webClient.detachWS();
-    }
-    void Web_Server::websocketCommand(const char* cmd, int pageid, AuthenticationLevel auth_level) {
-        if (auth_level == AuthenticationLevel::LEVEL_GUEST) {
-            _webserver->send(401, "text/plain", "Authentication failed\n");
-            return;
-        }
-
-        bool hasError = WSChannels::runGCode(pageid, cmd);
-        _webserver->send(hasError ? 500 : 200, "text/plain", hasError ? "WebSocket dead" : "");
     }
     void Web_Server::_handle_web_command(bool silent) {
         if (!requireSandKey()) {  // $ commands are the whole control surface
@@ -1513,17 +1479,23 @@ namespace WebUI {
 
     // Rolling session log (RingLog): the last ~8 KB of runtime log lines,
     // each prefixed with uptime seconds.  This is where playlist finish
-    // reasons and SD errors end up on a headless table.  Snapshot into a
-    // static buffer (no heap - see RingLog::snapshot) and stream it out in
-    // bounded chunks.
+    // reasons and SD errors end up on a headless table.  Streamed straight
+    // from the ring through one small static chunk (no heap, no 8 KB copy -
+    // see RingLog::dumpRead); the server is single-threaded, so one chunk
+    // buffer is enough.
     void Web_Server::handleSandLog() {
-        static char snap[RingLog::kCapacity];
-        size_t      n = RingLog::snapshot(snap, sizeof(snap));
+        static char chunk[512];
+        uint32_t    end;
+        // Earlier sessions (kept across warm resets) are included, their lines
+        // marked "prev [+N]" so the app and the Pi host, which merge by
+        // "[+uptime]", neither re-date them nor miss the reboot.
+        uint32_t pos = RingLog::dumpBegin(end);
         _webserver->sendHeader("Cache-Control", "no-store");
         _webserver->setContentLength(CONTENT_LENGTH_UNKNOWN);
         _webserver->send(200, "text/plain", "");
-        for (size_t off = 0; off < n; off += 1024) {
-            _webserver->sendContent(snap + off, n - off < 1024 ? n - off : 1024);
+        size_t n;
+        while ((n = RingLog::dumpRead(pos, end, chunk, sizeof(chunk), true)) > 0) {
+            _webserver->sendContent(chunk, n);
         }
         _webserver->sendContent("", 0);  // terminate the chunked response
     }
@@ -1628,35 +1600,6 @@ namespace WebUI {
         }
     }
 
-    //push error code and message to websocket.  Used by upload code
-    void Web_Server::pushError(int code, const char* st, bool web_error, uint16_t timeout) {
-        if (_socket_server && st) {
-            std::string s("ERROR:");
-            s += std::to_string(code) + ":";
-            s += st;
-
-            WSChannels::sendError(getPageid(), st);
-
-            if (web_error != 0 && _webserver && _webserver->client().available() > 0) {
-                _webserver->send(web_error, "text/xml", st);
-            }
-
-            uint32_t start_time = millis();
-            while ((millis() - start_time) < timeout) {
-                _socket_server->loop();
-                delay_ms(10);
-            }
-
-            if (_socket_serverv3) {
-                start_time = millis();
-                while ((millis() - start_time) < timeout) {
-                    _socket_serverv3->loop();
-                    delay_ms(10);
-                }
-            }
-        }
-    }
-
     //abort reception of packages
     void Web_Server::cancelUpload() {
         if (_webserver && _webserver->client().available() > 0) {
@@ -1690,7 +1633,6 @@ namespace WebUI {
             log_info("Upload rejected");
             recordUploadError(ESP_ERROR_AUTHENTICATION, "authentication failed");
             sendJSON(401, "{\"status\":\"Authentication failed!\"}");
-            pushError(ESP_ERROR_AUTHENTICATION, "Upload rejected", 401);
         } else {
             if ((_upload_status != UploadStatus::FAILED) || (upload.status == UPLOAD_FILE_START)) {
                 if (upload.status == UPLOAD_FILE_START) {
@@ -1814,7 +1756,6 @@ namespace WebUI {
             _upload_status = UploadStatus::FAILED;
             log_info("Upload rejected");
             sendAuthFailed();
-            pushError(ESP_ERROR_AUTHENTICATION, "Upload rejected", 401);
         } else {
             //get current file ID
             HTTPUpload& upload = _webserver->upload();
@@ -1825,7 +1766,6 @@ namespace WebUI {
                     if (updateBlocked()) {
                         _upload_status = UploadStatus::FAILED;
                         log_info("Update rejected - motion/job active");
-                        pushError(ESP_ERROR_UPLOAD, "Update rejected, machine is running");
                         uploadCheck();
                         return;
                     }
@@ -1845,7 +1785,6 @@ namespace WebUI {
                         }
                     }
                     if (flashsize < maxSketchSpace) {
-                        pushError(ESP_ERROR_NOT_ENOUGH_SPACE, "Upload rejected, not enough space");
                         _upload_status = UploadStatus::FAILED;
                         log_info("Update cancelled");
                     }
@@ -1854,7 +1793,6 @@ namespace WebUI {
                         if (!Update.begin()) {  //start with max available size
                             _upload_status = UploadStatus::FAILED;
                             log_info("Update cancelled");
-                            pushError(ESP_ERROR_NOT_ENOUGH_SPACE, "Upload rejected, not enough space");
                         } else {
                             log_info("Update 0%");
                         }
@@ -1877,7 +1815,6 @@ namespace WebUI {
                         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
                             _upload_status = UploadStatus::FAILED;
                             log_info("Update write failed");
-                            pushError(ESP_ERROR_FILE_WRITE, "File write failed");
                         }
                     }
                     //Upload end
@@ -1890,7 +1827,6 @@ namespace WebUI {
                     } else {
                         _upload_status = UploadStatus::FAILED;
                         log_info("Update failed");
-                        pushError(ESP_ERROR_UPLOAD, "Update upload failed");
                     }
                 } else if (upload.status == UPLOAD_FILE_ABORTED) {
                     log_info("Update failed");
@@ -2209,7 +2145,6 @@ namespace WebUI {
             _upload_status = UploadStatus::FAILED;
             log_info("Upload filesystem inaccessible");
             recordUploadError(ESP_ERROR_FILE_CREATION, std::string("filesystem inaccessible: ") + ec.message());
-            pushError(ESP_ERROR_FILE_CREATION, "Upload rejected, filesystem inaccessible");
             return;
         }
         if (!s_uploadHold) {  // a request's later files keep the first one's
@@ -2232,7 +2167,6 @@ namespace WebUI {
             _upload_status = UploadStatus::FAILED;
             log_info("Upload filesystem inaccessible");
             recordUploadError(ESP_ERROR_FILE_CREATION, std::string("filesystem inaccessible: ") + ec.message());
-            pushError(ESP_ERROR_FILE_CREATION, "Upload rejected, filesystem inaccessible");
             return;
         }
         if (filesize && filesize > space.available) {
@@ -2243,7 +2177,6 @@ namespace WebUI {
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload not enough space");
                 recordUploadError(ESP_ERROR_NOT_ENOUGH_SPACE, "not enough space");
-                pushError(ESP_ERROR_NOT_ENOUGH_SPACE, "Upload rejected, not enough space");
                 return;
             }
         }
@@ -2259,7 +2192,6 @@ namespace WebUI {
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload failed - cannot create file");
                 recordUploadError(ESP_ERROR_FILE_CREATION, std::string("cannot create ") + filename + " (missing directory, bad name, or filesystem full)");
-                pushError(ESP_ERROR_FILE_CREATION, "File creation failed");
             }
         }
     }
@@ -2279,13 +2211,11 @@ namespace WebUI {
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload failed - file write failed");
                 recordUploadError(ESP_ERROR_FILE_WRITE, "file write failed (filesystem full or failing?)");
-                pushError(ESP_ERROR_FILE_WRITE, "File write failed");
             }
         } else {  //if error set flag UploadStatus::FAILED
             _upload_status = UploadStatus::FAILED;
             log_info("Upload failed - file not open");
             recordUploadError(ESP_ERROR_FILE_WRITE, "file not open");
-            pushError(ESP_ERROR_FILE_WRITE, "File not open");
         }
     }
 
@@ -2303,7 +2233,6 @@ namespace WebUI {
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload failed - file close failed");
                 recordUploadError(ESP_ERROR_FILE_CLOSE, "file close failed (filesystem full or failing?)");
-                pushError(ESP_ERROR_FILE_CLOSE, "File close failed");
             }
             log_debug("pathname " << pathname);
 
@@ -2316,7 +2245,6 @@ namespace WebUI {
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload failed - filesystem inaccessible at close");
                 recordUploadError(ESP_ERROR_FILE_CLOSE, std::string("filesystem inaccessible at close: ") + fp_ec.message());
-                pushError(ESP_ERROR_FILE_CLOSE, "File close failed");
                 return;
             }
 
@@ -2328,7 +2256,6 @@ namespace WebUI {
                     _upload_status = UploadStatus::FAILED;
                     recordUploadError(ESP_ERROR_UPLOAD,
                                       "size mismatch - expected " + std::to_string(filesize) + " got " + std::to_string(actual_size));
-                    pushError(ESP_ERROR_UPLOAD, "File upload mismatch");
                     log_info("Upload failed - size mismatch - exp " << filesize << " got " << actual_size);
                 }
             }
@@ -2358,13 +2285,11 @@ namespace WebUI {
             _upload_status = UploadStatus::FAILED;
             log_info("Upload failed - file not open");
             recordUploadError(ESP_ERROR_FILE_CLOSE, "file not open at close");
-            pushError(ESP_ERROR_FILE_CLOSE, "File close failed");
         }
         if (_upload_status == UploadStatus::ONGOING) {
             _upload_status = UploadStatus::SUCCESSFUL;
         } else {
             _upload_status = UploadStatus::FAILED;
-            pushError(ESP_ERROR_UPLOAD, "Upload error 8");
         }
     }
     void Web_Server::uploadStop() {
@@ -2409,7 +2334,6 @@ namespace WebUI {
     static const uint32_t WEB_STALL_MS = 30000;
 
     void Web_Server::poll() {
-        static uint32_t start_time = millis();
         // Follow the live radio mode rather than the boot-time one: the WiFi
         // module can raise (and drop) a recovery AP at any point while a home
         // network is down, and AP_STA is that AP with the station still
@@ -2444,16 +2368,6 @@ namespace WebUI {
                 web_alive_ms = now;
             }
         }
-        if (_socket_server && _setupdone) {
-            _socket_server->loop();
-        }
-        if (_socket_serverv3 && _setupdone) {
-            _socket_serverv3->loop();
-        }
-        if ((millis() - start_time) > 10000 && _socket_server) {
-            WSChannels::sendPing();
-            start_time = millis();
-        }
     }
 
     void Web_Server::heapContext(char* out, size_t outlen) {
@@ -2481,10 +2395,6 @@ namespace WebUI {
         }
     }
 
-    void Web_Server::handle_Websocket_Event(uint8_t num, uint8_t type, uint8_t* payload, size_t length) {
-        WSChannels::handleEvent(_socket_server, num, type, payload, length);
-    }
-
 }
 
 // Shim for Protocol.cpp's low-memory warning: it can't include this module's
@@ -2495,10 +2405,6 @@ void sand_http_heap_context(char* out, size_t outlen) {
 }
 
 namespace WebUI {
-
-    void Web_Server::handle_Websocketv3_Event(uint8_t num, uint8_t type, uint8_t* payload, size_t length) {
-        WSChannels::handlev3Event(_socket_serverv3, num, type, payload, length);
-    }
 
     //Convert file extension to content type
     struct mime_type {

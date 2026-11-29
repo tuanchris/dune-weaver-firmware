@@ -20,7 +20,6 @@
 #include "UartChannel.h"          // Uart0.write()
 #include "FileStream.h"           // FileStream()
 #include "StartupLog.h"           // startupLog
-#include "Driver/gpio_dump.h"     // gpio_dump()
 #include "FileCommands.h"         // make_file_commands()
 
 #include "FluidPath.h"
@@ -762,11 +761,6 @@ static Error showStartupLog(const char* value, AuthenticationLevel auth_level, C
     return Error::Ok;
 }
 
-static Error showGPIOs(const char* value, AuthenticationLevel auth_level, Channel& out) {
-    gpio_dump(out);
-    return Error::Ok;
-}
-
 #include "UartTypes.h"
 
 static Error uartPassthrough(const char* value, AuthenticationLevel auth_level, Channel& out) {
@@ -926,7 +920,6 @@ static Error showHeap(const char* value, AuthenticationLevel auth_level, Channel
 // to performing some system state change.  Each command is responsible
 // for decoding its own value string, if it needs one.
 void make_user_commands() {
-    new UserCommand("GD", "GPIO/Dump", showGPIOs, anyState);
 
     new UserCommand("CI", "Channel/Info", showChannelInfo, anyState);
     new UserCommand("CD", "Config/Dump", dump_config, anyState);

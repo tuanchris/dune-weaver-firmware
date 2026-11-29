@@ -57,7 +57,8 @@ no core references (verified by grep):
 |---|---|
 | All `Spindles/*` except `Spindle.cpp` (base+factory) and `NullSpindle.cpp` | `MachineConfig.cpp:141` default-creates `NoSpindle`; nothing else references concrete spindles |
 | `Spindles/VFD/` + `VFDSpindle.cpp` | Modbus VFD protocol zoo, factory-only |
-| `Motors/`: Dynamixel2, RcServo, Servo, Solenoid, Trinamic*/TMC* | DWG uses `stepstick` (kept: `StandardStepper`, `StepStick`, `NullMotor`). Dropping Trinamic also drops the TMCStepper lib dep |
+| `Motors/`: Dynamixel2, RcServo, Servo, Solenoid, Trinamic*/TMC* (UART TMC2209 too) | Tables use `stepstick` (kept: `StandardStepper`, `StepStick`, `NullMotor`). Dropping Trinamic also drops the TMCStepper lib dep; a `tmc_2209:` key now falls back to `null_motor` |
+| `WebUI/OTA.cpp`, `TelnetServer.cpp`, `TelnetClient.cpp`, `WSChannel.cpp` (+ arduinoWebSockets lib), `esp32/gpio_dump.cpp` | espota (3232), telnet (23), the disabled WebSocket server and `$GD`: HTTP is the only network surface, firmware updates go through `/updatefw`. Together with Trinamic, ~66 KB flash and ~2.7 KB static RAM (measured, ESP32) |
 | `ToolChangers/atc_manual.cpp` | `atc.cpp` base kept (`Main.cpp` references the factory) |
 | `OLED.cpp`, `Status_outputs.cpp` | Modules-by-file; also drops the SSD1306 lib dep |
 | `Kinematics/`: CoreXY, Midtbot, WallPlotter, ParallelDelta | Factory-only; `Cartesian` (ThetaRho's base) and `ThetaRho` kept |
@@ -77,8 +78,8 @@ Kept although CNC-ish (entangled with core, individually small): Probe
 WS2812/NeoPixel over RMT:
 
 - Effects: `off`, `static` (hex color), `rainbow` (animated wheel).
-- Runtime control via persistent NVS settings, usable from serial, WebUI,
-  telnet, and macros:
+- Runtime control via persistent NVS settings, usable from serial, HTTP,
+  and macros:
   - `$LED/Effect=off|static|rainbow`
   - `$LED/Color=RRGGBB`
   - `$LED/Brightness=0..255`
@@ -311,8 +312,5 @@ Known remaining bloat, deliberately kept:
 - ~140 KB of libstdc++ locale/iostream instantiations dragged in by
   FluidNC's std::filesystem usage (`stdfs`) — upstream design, not
   fixable with build filters.
-- `esp32/gpio_dump.cpp` (11 KB, `$GPIO/Dump`) — directly referenced by
-  ProcessSettings and genuinely useful during hardware bring-up
-  (e.g. LED wiring). Stub it later if space gets tight.
 - Probe, CoolantControl, Parking: entangled with the G-code core, a few
   KB each.

@@ -22,7 +22,7 @@ namespace NetFilterPolicy {
     enum Class : uint8_t {
         Pass,      // never limited
         Ping,      // ICMP echo request
-        SynIn,     // new inbound TCP connection to a port we serve (80 web, 23 telnet)
+        SynIn,     // new inbound TCP connection to the one port we serve (80 web)
         UdpOther,  // UDP that is not DHCP/DNS/NTP/mDNS
         Frag,      // IPv4 fragment: reassembly holds every piece until complete
         kClasses
@@ -60,7 +60,7 @@ namespace NetFilterPolicy {
                 uint16_t dport = be16(l4 + 2);
                 uint8_t  flags = l4[13];
                 bool     syn   = (flags & 0x02) && !(flags & 0x10);  // SYN without ACK
-                return (syn && (dport == 80 || dport == 23)) ? SynIn : Pass;
+                return (syn && dport == 80) ? SynIn : Pass;
             }
             case 17: {  // UDP
                 if (l4n < 4) {

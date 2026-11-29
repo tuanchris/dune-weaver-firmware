@@ -46,6 +46,7 @@ TEST(NetFilterPolicy, PassesWhatTheTableNeeds) {
     EXPECT_EQ(cls(tcp(80, 0x18)), Pass);               // request data
     EXPECT_EQ(cls(tcp(50003, 0x12)), Pass);            // SYN-ACK to our own connect
     EXPECT_EQ(cls(tcp(81, 0x02)), Pass);               // SYN to a closed port: free (RST)
+    EXPECT_EQ(cls(tcp(23, 0x02)), Pass);               // telnet is not built: closed too
     EXPECT_EQ(cls(frame(1, { 0, 0, 0, 0 })), Pass);    // ICMP echo reply
     EXPECT_EQ(cls(frame(1, { 3, 3, 0, 0 })), Pass);    // ICMP unreachable
 }
@@ -53,7 +54,6 @@ TEST(NetFilterPolicy, PassesWhatTheTableNeeds) {
 TEST(NetFilterPolicy, NamesTheCostlyClasses) {
     EXPECT_EQ(cls(frame(1, { 8, 0, 0, 0 })), Ping);
     EXPECT_EQ(cls(tcp(80, 0x02)), SynIn);
-    EXPECT_EQ(cls(tcp(23, 0x02)), SynIn);
     EXPECT_EQ(cls(udp(50004, 9)), UdpOther);           // the MiniDune repro
     EXPECT_EQ(cls(udp(1900, 1900)), UdpOther);         // SSDP
     EXPECT_EQ(cls(udp(50005, 9)), UdpOther);

@@ -20,7 +20,7 @@ namespace WebUI {
         // What we advertise.  Remembered because the low-heap shed in poll()
         // tears the responder all the way down with mdns_free(), which drops
         // every registration with it -- the modules that called add()/addTxt()
-        // (WebServer, TelnetServer) run their init() once at boot and have no
+        // (WebServer) run their init() once at boot and have no
         // reason to call again, so rebuilding is our job.
         struct Service {
             std::string service;

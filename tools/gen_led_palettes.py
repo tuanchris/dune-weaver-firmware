@@ -165,10 +165,12 @@ def emit_cpp(pals):
         "",
         "    // Id 0 (\"default\") has no table: each effect keeps its own colors,",
         "    // the hue wheel for the hue-cycling ones. kTables[id - 1] backs id >= 1.",
-        "    constexpr const char* kNames[kCount] = {",
+        "    // inline: one copy in flash, not one per translation unit (Leds.cpp,",
+        "    // WledFxRunner.cpp).",
+        "    inline constexpr const char* kNames[kCount] = {",
     ]
     lines += [f'        "{n}",' for n, _, _ in pals]
-    lines += ["    };", "", "    constexpr uint32_t kTables[kCount - 1][16] = {"]
+    lines += ["    };", "", "    inline constexpr uint32_t kTables[kCount - 1][16] = {"]
     for n, _, t in pals[1:]:
         lines.append(f"        {{ {hexrow(t, '0x%06X')} }},  // {n}")
     lines += [

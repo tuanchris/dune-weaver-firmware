@@ -10,7 +10,6 @@
 
 #include "Authentication.h"  // AuthenticationLevel
 
-class WebSocketsServer;
 class WebServer;
 
 namespace WebUI {
@@ -68,8 +67,6 @@ namespace WebUI {
     private:
         static bool              _setupdone;
         static WebServer*        _webserver;
-        static WebSocketsServer* _socket_server;
-        static WebSocketsServer* _socket_serverv3;
         static uint16_t          _port;
         static UploadStatus      _upload_status;
         static FileStream*       _uploadFile;
@@ -98,8 +95,6 @@ namespace WebUI {
         static void handle_web_command_silent() {
             _handle_web_command(true);
         }
-        static void handle_Websocket_Event(uint8_t num, uint8_t type, uint8_t* payload, size_t length);
-        static void handle_Websocketv3_Event(uint8_t num, uint8_t type, uint8_t* payload, size_t length);
         // Sand API password ($Sand/Password): sandKeyOk() is true when no
         // password is set or the request carries it (?key= / X-Sand-Key);
         // requireSandKey() additionally answers 401 when it is not.
@@ -148,8 +143,6 @@ namespace WebUI {
         // not close `file`.
         static void streamOpenFile(FileStream* file, size_t len);
 
-        static void pushError(int code, const char* st, bool web_error = 500, uint16_t timeout = 1000);
-
         static void cancelUpload();
         static void handleFileOps(const char* mountpoint);
         static void handle_direct_SDFileList();
@@ -163,7 +156,6 @@ namespace WebUI {
         static void uploadCheck();
 
         static void synchronousCommand(const char* cmd, bool silent, AuthenticationLevel auth_level);
-        static void websocketCommand(const char* cmd, int pageid, AuthenticationLevel auth_level);
 
         static void sendFSError(Error err);
         static void sendJSON(int code, const char* s);
@@ -178,6 +170,5 @@ namespace WebUI {
         static void sendCaptivePortal();
         static void send404Page();
 
-        static int getPageid();
     };
 }
