@@ -1017,7 +1017,9 @@ namespace WebUI {
 
     void Web_Server::handleWifiPage() {
         _webserver->sendHeader("Cache-Control", "no-store");
-        _webserver->send(200, "text/html", PAGE_WIFI_PORTAL);
+        // send_P streams from flash; send(const char*) would first copy the
+        // whole page into a heap String.
+        _webserver->send_P(200, "text/html", PAGE_WIFI_PORTAL);
     }
 
     // OS connectivity probes (Android generate_204, iOS hotspot-detect,
