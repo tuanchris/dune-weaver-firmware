@@ -7,6 +7,8 @@
 
 namespace wled {
 
+static_assert(kMatrix <= 32, "Segment::moveY buffers one column of at most 32 rows");
+
 // FastLED's PartyColors_p: what WLED's Default palette means where an effect
 // asks for palette colors (color_from_palette with mcol > 2, SEGPALETTE).
 static const uint32_t kParty[16] = { 0x5500AB, 0x84007C, 0xB5004B, 0xE5001B, 0xE81700, 0xB84700, 0xAB7700, 0xABAB00,
