@@ -4,6 +4,9 @@
 // Article 5) and FastLED 3.6.0 (MIT).
 #include "WledFx.h"
 
+#include <algorithm>
+#include <cstring>
+
 namespace wled {
 
 uint16_t rand16seed = 1337;
@@ -906,26 +909,40 @@ void Segment::blur2D(uint8_t blur_amount, bool smear) {
     }
 }
 
+// Rows are contiguous in _px, so moveX shifts each in place: no row buffer
+// on the stack (the port had two 1 KB ones, the largest frames in the LED
+// path).  Pixels shifted in come from the other end (wrap) or keep their old
+// value, as in WLED.
 void Segment::moveX(int8_t delta, bool wrap) {
     const int cols = _w, rows = _h;
     if (!delta || std::abs(delta) >= cols) return;
-    uint32_t newPxCol[256];  // matrix sides are <= 256
     for (int y = 0; y < rows; y++) {
+        uint32_t* row = _px + y * cols;
         if (delta > 0) {
-            for (int x = 0; x < cols - delta; x++) newPxCol[x] = getPixelColorXY((x + delta), y);
-            for (int x = cols - delta; x < cols; x++) newPxCol[x] = getPixelColorXY(wrap ? (x + delta) - cols : x, y);
+            if (wrap) {
+                std::rotate(row, row + delta, row + cols);
+            } else {
+                memmove(row, row + delta, (cols - delta) * sizeof(uint32_t));
+            }
         } else {
-            for (int x = cols - 1; x >= -delta; x--) newPxCol[x] = getPixelColorXY((x + delta), y);
-            for (int x = -delta - 1; x >= 0; x--) newPxCol[x] = getPixelColorXY(wrap ? (x + delta) + cols : x, y);
+            const int d = -delta;
+            if (wrap) {
+                std::rotate(row, row + cols - d, row + cols);
+            } else {
+                memmove(row + d, row, (cols - d) * sizeof(uint32_t));
+            }
         }
-        for (int x = 0; x < cols; x++) setPixelColorXY(x, y, newPxCol[x]);
     }
 }
 
+// Columns are strided, so moveY copies one through a small buffer.  Only a 2D
+// segment (kMatrix rows) gets here: a 1D one has a single row, so any delta
+// returns early.
 void Segment::moveY(int8_t delta, bool wrap) {
-    const int cols = _w, rows = _h;
-    if (!delta || std::abs(delta) >= rows) return;
-    uint32_t newPxCol[256];
+    constexpr int kMaxRows = 32;
+    const int     cols = _w, rows = _h;
+    if (!delta || std::abs(delta) >= rows || rows > kMaxRows) return;
+    uint32_t newPxCol[kMaxRows];
     for (int x = 0; x < cols; x++) {
         if (delta > 0) {
             for (int y = 0; y < rows - delta; y++) newPxCol[y] = getPixelColorXY(x, (y + delta));

@@ -1017,7 +1017,9 @@ namespace WebUI {
 
     void Web_Server::handleWifiPage() {
         _webserver->sendHeader("Cache-Control", "no-store");
-        _webserver->send(200, "text/html", PAGE_WIFI_PORTAL);
+        // send_P streams from flash; send(const char*) would first copy the
+        // whole page into a heap String.
+        _webserver->send_P(200, "text/html", PAGE_WIFI_PORTAL);
     }
 
     // OS connectivity probes (Android generate_204, iOS hotspot-detect,
@@ -1773,6 +1775,7 @@ namespace WebUI {
                     _upload_status = UploadStatus::ONGOING;
                     std::string sizeargname(upload.filename.c_str());
                     sizeargname += "S";
+                    maxSketchSpace = 0;  // DW fork: not the previous upload's size
                     if (_webserver->hasArg(sizeargname.c_str())) {
                         maxSketchSpace = _webserver->arg(sizeargname.c_str()).toInt();
                     }
@@ -1803,14 +1806,18 @@ namespace WebUI {
                     delay_ms(1);
                     //check if no error
                     if (_upload_status == UploadStatus::ONGOING) {
-                        if (((100 * upload.totalSize) / maxSketchSpace) != last_upload_update) {
-                            if (maxSketchSpace > 0) {
-                                last_upload_update = (100 * upload.totalSize) / maxSketchSpace;
-                            } else {
-                                last_upload_update = upload.totalSize;
+                        // DW fork: without the optional "<file>S" size argument
+                        // there is no percentage (this divided by zero: a panic
+                        // mid-OTA); report kilobytes every 64 KB instead.
+                        if (maxSketchSpace > 0) {
+                            uint32_t pct = (100 * upload.totalSize) / maxSketchSpace;
+                            if (pct != last_upload_update) {
+                                last_upload_update = pct;
+                                log_info("Update " << pct << "%");
                             }
-
-                            log_info("Update " << last_upload_update << "%");
+                        } else if ((upload.totalSize >> 16) != last_upload_update) {
+                            last_upload_update = upload.totalSize >> 16;
+                            log_info("Update " << (upload.totalSize / 1024) << " KB");
                         }
                         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
                             _upload_status = UploadStatus::FAILED;
@@ -1831,6 +1838,9 @@ namespace WebUI {
                 } else if (upload.status == UPLOAD_FILE_ABORTED) {
                     log_info("Update failed");
                     _upload_status = UploadStatus::FAILED;
+                    // DW fork: release the in-progress update, or every later
+                    // Update.begin() fails ("Update cancelled") until a reboot.
+                    Update.abort();
                     return;
                 }
             }

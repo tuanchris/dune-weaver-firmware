@@ -185,12 +185,15 @@ Error Playlist::requestRun(const char* name, Channel& out) {
         log_error_to(out, "Machine is in alarm; home ($H) or unlock ($X) first");
         return Error::IdleError;
     }
-    strlcpy(_req_name, name, sizeof(_req_name));
-    _req_single         = false;
-    _req_clear_override = -1;  // playlist runs use the $Playlist/ClearPattern setting
-    _req_ov_mode = _req_ov_shuffle = _req_ov_pause = _req_ov_pfs = -1;  // manual run: globals
-    _req_no_abort       = false;
-    _req_run            = true;
+    {
+        std::lock_guard<std::mutex> lock(_req_lock);
+        strlcpy(_req_name, name, sizeof(_req_name));
+        _req_single         = false;
+        _req_clear_override = -1;  // playlist runs use the $Playlist/ClearPattern setting
+        _req_ov_mode = _req_ov_shuffle = _req_ov_pause = _req_ov_pfs = -1;  // manual run: globals
+        _req_no_abort       = false;
+        _req_run            = true;
+    }
     log_info_to(out, "Playlist queued: " << name);
     return Error::Ok;
 }
@@ -214,6 +217,7 @@ bool Playlist::stopActive() {
     // Same request the $Playlist/Stop command sets; pollLine() will finish()
     // the sequence to Off (and abort the job) on its next tick, so it never
     // advances clear -> pattern or pattern -> next.
+    std::lock_guard<std::mutex> lock(p->_req_lock);
     p->_req_run  = false;
     p->_req_stop = true;
     return true;
@@ -233,12 +237,15 @@ Error Playlist::requestSingle(const char* patternPath, const char* clearMode, Ch
         log_error_to(out, "Unknown clear mode; use none|adaptive|in|out|sideway|random");
         return Error::InvalidValue;
     }
-    strlcpy(_req_name, patternPath, sizeof(_req_name));
-    _req_single         = true;
-    _req_clear_override = mode;
-    _req_ov_mode = _req_ov_shuffle = _req_ov_pause = _req_ov_pfs = -1;  // single run: globals
-    _req_no_abort       = false;
-    _req_run            = true;
+    {
+        std::lock_guard<std::mutex> lock(_req_lock);
+        strlcpy(_req_name, patternPath, sizeof(_req_name));
+        _req_single         = true;
+        _req_clear_override = mode;
+        _req_ov_mode = _req_ov_shuffle = _req_ov_pause = _req_ov_pfs = -1;  // single run: globals
+        _req_no_abort       = false;
+        _req_run            = true;
+    }
     log_info_to(out, "Pattern queued: " << patternPath << " clear=" << mode);
     return Error::Ok;
 }
@@ -248,6 +255,7 @@ Error Playlist::requestStop(Channel& out) {
         log_info_to(out, "No playlist active");
         return Error::Ok;
     }
+    std::lock_guard<std::mutex> lock(_req_lock);
     _req_run  = false;
     _req_stop = true;
     return Error::Ok;
@@ -310,21 +318,27 @@ bool Playlist::quietNow(uint32_t now) {
     }
     _warned_no_time = false;
 
-    std::string err;
-    auto        slots = QuietHours::parse(_sands_slots->get(), &err);
-    if (slots.empty()) {
-        if (!err.empty() && !_warned_bad_slots) {
-            _warned_bad_slots = true;
-            log_warn("playlist: bad $Sands/Slots: " << err);
+    // Parse $Sands/Slots only when it changes.  Re-parsing every check built
+    // a fresh vector (and error string) every 2 s for the life of the board,
+    // churning a heap that is already fragmented.
+    const char* spec = _sands_slots->get();
+    if (!_slots_parsed || _slots_src != spec) {
+        std::string err;
+        _slots        = QuietHours::parse(spec, &err);
+        _slots_src    = spec;
+        _slots_parsed = true;
+        if (_slots.empty() && !err.empty()) {
+            log_warn("playlist: bad $Sands/Slots: " << err);  // once per change
         }
+    }
+    if (_slots.empty()) {
         _quiet_cached = false;
         return false;
     }
-    _warned_bad_slots = false;
 
     struct tm lt;
     localtime_r(&t, &lt);
-    _quiet_cached = QuietHours::match(slots, lt.tm_wday, lt.tm_hour * 60 + lt.tm_min);
+    _quiet_cached = QuietHours::match(_slots, lt.tm_wday, lt.tm_hour * 60 + lt.tm_min);
     return _quiet_cached;
 }
 
@@ -426,6 +440,9 @@ bool Playlist::runtimeStatus(RuntimeStatus& out) {
 }
 
 void Playlist::shuffleOrder() {
+    if (_order.size() < 2) {
+        return;  // size()-1 would wrap to SIZE_MAX on an empty order
+    }
     for (size_t i = _order.size() - 1; i > 0; i--) {
         size_t j = esp_random() % (i + 1);
         std::swap(_order[i], _order[j]);
@@ -482,7 +499,10 @@ bool Playlist::loadPlaylist(const std::string& name) {
     if (path.find('/') == std::string::npos) {
         path = _folder + "/" + path;
     }
-    if (path.find('.') == std::string::npos) {
+    // Only a missing ".txt" is implied.  Testing for any '.' failed every
+    // playlist whose name holds one ("Mr. Sandman", "v1.2"), which then
+    // opened "<name>" with no extension and was reported not found.
+    if (!PlaylistParse::has_ext_in(path, ".txt")) {
         path += ".txt";
     }
     if (path[0] != '/') {
@@ -593,7 +613,16 @@ bool Playlist::advanceIndex() {
     if (_index >= _order.size()) {
         if (!_single && runMode() == MODE_LOOP) {
             if (runShuffle()) {
+                // A fresh shuffle can put the pattern that just finished first
+                // in the new pass, so the table draws it twice in a row.  Move
+                // it to a random later slot instead.
+                bool     avoid = _order.size() > 1;
+                uint16_t last  = avoid ? _order.back() : 0;
                 shuffleOrder();
+                if (avoid && _order[0] == last) {
+                    size_t j = 1 + esp_random() % (_order.size() - 1);
+                    std::swap(_order[0], _order[j]);
+                }
             }
             _index = 0;
         } else {
@@ -786,6 +815,7 @@ Error Playlist::pollLine(char* line) {
             // from the switch position without the recenter.  Wait it out.
         } else {
             _autostart_pending = false;
+            std::lock_guard<std::mutex> lock(_req_lock);
             strlcpy(_req_name, name, sizeof(_req_name));
             _req_single = false;
             // Auto-play uses its own Autostart* settings, independent of the
@@ -837,17 +867,29 @@ Error Playlist::pollLine(char* line) {
         // SAFE deferred path (not a direct Job::abort() in the poller -> UAF).
         // NextItem waits for Idle + !Job::active() before injecting the first
         // command, so the old job is fully torn down before the new one starts.
-        _req_run        = false;
-        _single         = _req_single;          // staged before _req_run was set
-        _clear_override = _req_clear_override;
-        _ov_mode        = _req_ov_mode;         // per-run overrides (auto-play sets these)
-        _ov_shuffle     = _req_ov_shuffle;
-        _ov_pause       = _req_ov_pause;
-        _ov_pfs         = _req_ov_pfs;
-        bool no_abort   = _req_no_abort;
-        _req_no_abort   = false;
-        _consec_fail    = 0;
-        _skip_active    = false;
+        // Take the whole request under the lock, name included: a second
+        // $Playlist/Run (or $Sand/Run) from another task could otherwise
+        // rewrite _req_name while it is being read below.
+        char name[sizeof(_req_name)];
+        bool no_abort;
+        {
+            std::lock_guard<std::mutex> lock(_req_lock);
+            if (!_req_run) {
+                return Error::NoData;  // a stop cancelled it after the check above
+            }
+            _req_run        = false;
+            _single         = _req_single;
+            _clear_override = _req_clear_override;
+            _ov_mode        = _req_ov_mode;  // per-run overrides (auto-play sets these)
+            _ov_shuffle     = _req_ov_shuffle;
+            _ov_pause       = _req_ov_pause;
+            _ov_pfs         = _req_ov_pfs;
+            no_abort        = _req_no_abort;
+            _req_no_abort   = false;
+            strlcpy(name, _req_name, sizeof(name));
+        }
+        _consec_fail = 0;
+        _skip_active = false;
         // no_abort (boot auto-play only): the only job that can be active at
         // boot is the after_homing recenter macro, nested by $H after the
         // autostart trigger's own Job::active() check -- let it finish;
@@ -867,9 +909,9 @@ Error Playlist::pollLine(char* line) {
             }
         }
         if (_single) {
-            loadSingle(std::string(_req_name));  // synthetic one-item run, never fails
+            loadSingle(std::string(name));  // synthetic one-item run, never fails
             _phase = Phase::NextItem;
-        } else if (loadPlaylist(std::string(_req_name))) {
+        } else if (loadPlaylist(std::string(name))) {
             _phase = Phase::NextItem;
         } else {
             finish("failed to load");
