@@ -77,6 +77,12 @@
   no-op; /sand_status reports the effect actually showing plus which
   hook, if any, is overriding it.
 
+  $LED/IdleTimeout=<minutes> (0 = never) turns the strip off after that long
+  with the machine Idle/Alarm -- a paused pattern (Hold) keeps it on, a
+  playlist's between-patterns pause does not, as on the Pi.  In memory only, like Still Sands; any
+  $Sand/Led / /sand_led write, an $LED/Effect change or the table starting
+  again lights it and restarts the timer.  See LedIdleOff in LedHook.h.
+
   Like Status_Outputs, this is a Channel + ConfigurableModule; the
   channel-polling task calls pollLine() continuously (even while a job
   is running), which is what paces the animation frames.
@@ -130,7 +136,7 @@ public:
     // it a table whose $LED/IdleEffect=off holds the strip dark still answers
     // "effect":"rainbow", so the app claims the LEDs are on and its power
     // button looks broken.  Sources: "quiet" (Still Sands), "run"/"idle" (the
-    // $LED/RunEffect / $LED/IdleEffect state hooks).
+    // $LED/RunEffect / $LED/IdleEffect state hooks), "timeout" ($LED/IdleTimeout).
     const char* activeEffect();
     const char* overrideSource();
 
@@ -219,7 +225,7 @@ private:
 
     void render();
     int  hookEffect();       // the state hook in force, or -1
-    int  effectiveEffect();  // what the strip shows: quiet > live > hook > setting
+    int  effectiveEffect();  // what the strip shows: quiet > idle timeout > live > hook > setting
     void renderEffect(int effect, uint8_t speed, bool nested = false);  // fills _fb (0..255 per channel)
     bool commit(uint8_t brightness);               // _fb -> _pixels, applies master brightness; true if changed
     void parse_state_report();
@@ -278,6 +284,7 @@ private:
     EnumSetting*   _white       = nullptr;  // RGBW strips: auto-white mode (LedWhite::Mode)
     ListSetting*   _run_effect  = nullptr;
     ListSetting*   _idle_effect = nullptr;
+    IntSetting*    _idle_timeout = nullptr;  // minutes with nothing playing before the strip goes off; 0 = never
     EnumSetting*   _direction   = nullptr;  // 'ball' effect: ring winding vs theta (cw/ccw)
     IntSetting*    _align       = nullptr;  // 'ball' effect: angular offset, degrees 0..359
     IntSetting*    _ballsize    = nullptr;  // 'ball' effect: glow radius in LEDs (size of the follow blob)
@@ -299,6 +306,7 @@ private:
     static Leds* _instance;
     std::string  _live_effect, _live_palette, _live_color, _live_color2, _live_bright, _live_speed, _live_intensity;
     bool         _quiet_off = false;  // Still Sands: force strip off (in-memory, highest priority)
+    LedIdleOff   _idle_off;           // $LED/IdleTimeout: in-memory off, below quiet, above everything else
     std::string  _live_direction, _live_align, _live_ballsize, _live_ballbg, _live_ballbright, _live_ballbgbright;
     float        _ball_track = -1.0f;  // smoothed ball position [0,1) for the 'ball' effect
     bool         _was_running = false;

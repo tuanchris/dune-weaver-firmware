@@ -132,7 +132,7 @@ Effective speed = base feed (`feed`) × `feed_override`/100; both are in `/sand_
 
 ### LEDs (NVS-persisted; only present if `leds:` is configured)
 `$LED/Effect=<name>` · `$LED/Palette=<name>` · `$LED/Color=RRGGBB` · `$LED/Color2=RRGGBB` ·
-`$LED/Brightness=0..255` · `$LED/Speed=1..255` · `$LED/Intensity=0..255` · `$LED/Count=1..400` (strip length; default = config.yaml `num_leds`, applies on the next frame; idle/paused like the other `$LED/*`; not a live `/sand_led` key) · `$LED/Order=GRB|RGB|…|GRBW|…` (wire color order, any of the 30 permutations of RGB / RGBW; default = config.yaml `color_order`; applies on the next frame, reallocating for 3 <-> 4 bytes/pixel; idle/paused; not a live key; listed in `/sand_settings`) · `$LED/RunEffect=none|<name>` · `$LED/IdleEffect=none|<name>` ·
+`$LED/Brightness=0..255` · `$LED/Speed=1..255` · `$LED/Intensity=0..255` · `$LED/Count=1..400` (strip length; default = config.yaml `num_leds`, applies on the next frame; idle/paused like the other `$LED/*`; not a live `/sand_led` key) · `$LED/Order=GRB|RGB|…|GRBW|…` (wire color order, any of the 30 permutations of RGB / RGBW; default = config.yaml `color_order`; applies on the next frame, reallocating for 3 <-> 4 bytes/pixel; idle/paused; not a live key; listed in `/sand_settings`) · `$LED/RunEffect=none|<name>` · `$LED/IdleEffect=none|<name>` · `$LED/IdleTimeout=0..1440` (minutes with nothing playing before the strip turns off; 0 = never; see below) ·
 `$LED/Speed` and `$LED/Intensity` mirror WLED's two effect sliders per effect — an effect uses intensity exactly when WLED shows that slider, with WLED's meaning (gap size, # of balls, spark rate, …); a few effects also take WLED's speed meaning (fire = cooling, dissolve = repeat speed, lightning = gap between strikes) and fireworks ignores speed. Default intensity 128 · per-effect table in COMMANDS.md ·
 `$LED/White=none|brighter|accurate|max` (RGBW strips — a 4-letter `$LED/Order` / `color_order` such as `GRBW` — only: how each pixel's W byte is derived from its RGB, WLED's auto-white modes; default `accurate`. No effect on 3-byte strips; `/sand_status` `led.rgbw` says which you have.)
 `$LED/Direction=cw|ccw` · `$LED/Align=0..359` · `$LED/BallSize=1..200` (the `ball` effect: ring winding vs theta, angular offset, glow size in LEDs).
@@ -158,6 +158,15 @@ idle table (the setting is written and the hook keeps the strip dark). Clearing 
 (`=none`) takes effect immediately. `led.active` in `/sand_status` always names the
 effect actually being rendered, and `led.override` names what is holding it apart from
 `led.effect`, so a client never has to infer it.
+
+**`$LED/IdleTimeout=<0..1440>` turns the strip off after that many minutes with nothing
+playing** (0, the default, = never; the Pi's "LED idle timeout"). The countdown runs
+while the machine is Idle — a playlist's between-patterns pause included, as on the Pi —
+and a paused pattern (Hold) holds it. The off is in memory only (no
+`$LED/Effect` write): `led.active` reads `"off"` with `led.override` = `"timeout"`, and
+any `$Sand/Led` / `/sand_led` write (the app's power button included), an `$LED/Effect`
+change, or the table starting again lights it and restarts the countdown. Still Sands
+outranks it; it outranks the state hooks and live overrides.
 
 ### Playlist / quiet-hours settings (NVS)
 `$Playlist/Mode=single|loop` · `$Playlist/Shuffle=ON|OFF` · `$Playlist/PauseTime=<sec>` ·
@@ -316,7 +325,8 @@ Single-line JSON (`SandStatus.cpp:encode`). Float precision: θ/ρ 4 dp, x/y 3 d
   //  active = what the strip is ACTUALLY showing (since v0.1.19; fall back to effect).
   //  These differ while something overrides the choice, and then an "override" member
   //  names it: "idle"/"run" = the $LED/IdleEffect / $LED/RunEffect state hook,
-  //  "quiet" = Still Sands holding the strip off. Absent when nothing overrides.
+  //  "quiet" = Still Sands holding the strip off, "timeout" = $LED/IdleTimeout has
+  //  turned it off after the table sat idle. Absent when nothing overrides.
   //  Show `active` to the user: reading only `effect` reports LEDs "on · rainbow" at a
   //  table whose $LED/IdleEffect=off is keeping it dark.
   //  rgbw = true when the strip is 4 bytes/pixel (color_order has a W); only then does

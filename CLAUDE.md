@@ -304,6 +304,11 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   is really rendering) plus `led.override` (`idle`/`run`/`quiet`). The app judges its
   power button on `active`, not `effect`. When touching this, remember the hooks must
   be read fresh every frame or `=none` stops taking effect immediately.
+  `$LED/IdleTimeout` (`LedIdleOff` in `LedHook.h`) is the same trap one level up: its
+  off is in memory (`led.override` `timeout`), and **every `setLive` call wakes it** —
+  the app's power button resends the *stored* effect, so a change detector alone would
+  leave the strip dark. It counts while the machine is Idle/Alarm, so it **does** fire in a
+  playlist's between-patterns pause (the Pi starts its timer at every pause) and not in Hold.
 - **The session log survives warm resets.** `RingLog`'s 8 KB ring sits in `.noinit`
   DRAM (`__NOINIT_ATTR`, magic-checked, cleared on power-on), so after a panic,
   watchdog or brownout `/sand_log` still shows the lines before it, each sent as

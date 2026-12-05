@@ -82,3 +82,62 @@ TEST(LedHook, ClearingAHookTakesEffectImmediately) {
     // state change to be honored -- the app's Clear button works at once.
     EXPECT_EQ(h.effect(NONE, NONE), -1);
 }
+
+// $LED/IdleTimeout (LedIdleOff): off after N ms with nothing playing.
+static const uint32_t MIN30 = 30u * 60000u;
+
+TEST(LedIdleOff, TurnsOffOnlyAfterTheTimeout) {
+    LedIdleOff t;  // counts from boot (ms 0)
+    EXPECT_FALSE(t.update(false, 1000, MIN30));
+    EXPECT_FALSE(t.update(false, MIN30 - 1, MIN30));
+    EXPECT_TRUE(t.update(false, MIN30, MIN30));
+    EXPECT_TRUE(t.off());
+}
+
+TEST(LedIdleOff, ZeroMeansNever) {
+    LedIdleOff t;
+    EXPECT_FALSE(t.update(false, 0, 0));
+    EXPECT_FALSE(t.update(false, 0xFFFFFFF0u, 0));
+}
+
+TEST(LedIdleOff, PlayingHoldsItOnAndRestartsTheTimer) {
+    LedIdleOff t;
+    t.update(false, 0, MIN30);
+    EXPECT_FALSE(t.update(true, MIN30 * 2, MIN30));    // a pattern (or a pause/Hold) runs past the timeout
+    EXPECT_FALSE(t.update(false, MIN30 * 2 + 1, MIN30));  // finished: the countdown starts NOW
+    EXPECT_TRUE(t.update(false, MIN30 * 3, MIN30));
+}
+
+TEST(LedIdleOff, PlayingAgainLightsTheStrip) {
+    LedIdleOff t;
+    t.update(false, 0, MIN30);
+    EXPECT_TRUE(t.update(false, MIN30, MIN30));
+    EXPECT_FALSE(t.update(true, MIN30 + 5, MIN30));
+}
+
+// The app's power button resends the stored effect: wake() must light the
+// strip even though nothing "changed", and restart the countdown.
+TEST(LedIdleOff, WakeLightsAndRestarts) {
+    LedIdleOff t;
+    t.update(false, 0, MIN30);
+    EXPECT_TRUE(t.update(false, MIN30, MIN30));
+    t.wake(MIN30 + 10);
+    EXPECT_FALSE(t.off());
+    EXPECT_FALSE(t.update(false, MIN30 * 2, MIN30));
+    EXPECT_TRUE(t.update(false, MIN30 * 2 + 10, MIN30));
+}
+
+TEST(LedIdleOff, DisablingCancelsAnOff) {
+    LedIdleOff t;
+    t.update(false, 0, MIN30);
+    EXPECT_TRUE(t.update(false, MIN30, MIN30));
+    EXPECT_FALSE(t.update(false, MIN30 + 1, 0));  // $LED/IdleTimeout=0 takes effect on the next frame
+}
+
+TEST(LedIdleOff, SurvivesMillisWrap) {
+    LedIdleOff t;
+    uint32_t start = 0xFFFFFFFFu - 1000;
+    t.update(true, start, MIN30);  // timer starts just before the 49.7-day wrap
+    EXPECT_FALSE(t.update(false, start + 1000, MIN30));
+    EXPECT_TRUE(t.update(false, start + MIN30, MIN30));  // wrapped past 0
+}

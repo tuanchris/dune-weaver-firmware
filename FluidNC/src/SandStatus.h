@@ -79,7 +79,7 @@ namespace SandStatus {
         bool        has_led        = false;
         const char* led_effect     = "off";    // $LED/Effect: what the user chose
         const char* led_active     = nullptr;  // what the strip is really showing; null = same as led_effect
-        const char* led_override   = nullptr;  // why they differ: "idle"|"run"|"quiet"; omitted if null
+        const char* led_override   = nullptr;  // why they differ: "idle"|"run"|"quiet"|"timeout"; omitted if null
         int         led_brightness = 0;
         bool        led_rgbw       = false;    // color_order has a W slot (SK6812 RGBW etc.)
 

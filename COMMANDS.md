@@ -393,6 +393,11 @@ curl "$B/command?plain=\$LED/RunEffect=fire"     # while Run/Jog/Home
 curl "$B/command?plain=\$LED/IdleEffect=breathe" # while Idle/Hold
 #   values: none | <any effect name from the table above>
 curl "$B/command?plain=\$LED/IdleEffect=none"    # stop overriding while idle
+
+# Turn the LEDs off after N minutes with nothing playing (0 = never, max 1440)
+curl "$B/command?plain=\$LED/IdleTimeout=30"
+#   counts while Idle (a playlist's between-patterns pause too); a paused pattern holds it;
+#   any /sand_led write (or a pattern starting) lights them again and restarts the timer
 ```
 
 A hook set to `off` keeps the strip dark for as long as the table is in that state —
@@ -405,7 +410,8 @@ which one is winning:
 curl -s "$B/sand_status" | python3 -c 'import json,sys; d=json.load(sys.stdin)["led"]; print(d)'
 #   {"effect": "rainbow", "active": "off", "override": "idle", "brightness": 40}
 #   active  = what the strip is really showing
-#   override= "idle"/"run" (a state hook) or "quiet" (Still Sands); absent = nothing
+#   override= "idle"/"run" (a state hook), "quiet" (Still Sands) or "timeout"
+#             ($LED/IdleTimeout); absent = nothing
 curl -s "$B/sand_settings" | grep -i 'LED/IdleEffect\|LED/RunEffect\|Sands/'
 ```
 

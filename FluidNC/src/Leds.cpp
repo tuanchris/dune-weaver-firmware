@@ -330,6 +330,8 @@ void Leds::init() {
         _white       = holdOk(new EnumSetting("LED RGBW auto-white mode", EXTENDED, WG, NULL, "LED/White", LedWhite::Accurate, &ledWhiteModes));
         _run_effect  = holdOk(new ListSetting("LED effect while running", "LED/RunEffect", "LED/RunEffect2", -1, effectName, effectId, true));
         _idle_effect = holdOk(new ListSetting("LED effect while idle", "LED/IdleEffect", "LED/IdleEffect2", -1, effectName, effectId, true));
+        // Pi parity: strip off after this many minutes with nothing playing (0 = never).
+        _idle_timeout = holdOk(new IntSetting("LED off after idle, minutes", EXTENDED, WG, NULL, "LED/IdleTimeout", 0, 0, 1440));
         _direction   = holdOk(new EnumSetting("LED ball direction", EXTENDED, WG, NULL, "LED/Direction", DIR_CW, &ledDirections));
         _align       = holdOk(new IntSetting("LED ball alignment, degrees", EXTENDED, WG, NULL, "LED/Align", 0, 0, 359));
         _ballsize    = holdOk(new IntSetting("LED ball glow size, LEDs", EXTENDED, WG, NULL, "LED/BallSize", 3, 1, 200));
@@ -474,6 +476,11 @@ void Leds::secondaryColor(uint8_t& r, uint8_t& g, uint8_t& b) {
 // it on the return to idle.
 Error Leds::setLive(const std::string& key, const std::string& value) {
     bool idle = state_is(State::Idle) || state_is(State::Alarm);
+
+    // Any touch of the LEDs lights a strip $LED/IdleTimeout turned off and
+    // restarts its timer -- even a resend of the stored effect (the app's
+    // power button), which render()'s change detector would never see.
+    _idle_off.wake(now_ms());
 
     if (key == "effect") {
         if (effectId(value) < 0) {
@@ -1526,10 +1533,10 @@ int Leds::hookEffect() {
     return _hook.effect(_run_effect ? _run_effect->get() : -1, _idle_effect ? _idle_effect->get() : -1);
 }
 
-// Still Sands quiet-off wins over everything; then the live override beats the
-// state hook, which beats the persisted setting.
+// Still Sands quiet-off wins over everything, then the $LED/IdleTimeout off;
+// then the live override beats the state hook, which beats the persisted setting.
 int Leds::effectiveEffect() {
-    if (_quiet_off) {
+    if (_quiet_off || _idle_off.off()) {
         return EFFECT_OFF;
     }
     if (!_live_effect.empty()) {
@@ -1548,6 +1555,9 @@ const char* Leds::activeEffect() {
 const char* Leds::overrideSource() {
     if (_quiet_off) {
         return "quiet";
+    }
+    if (_idle_off.off()) {
+        return "timeout";
     }
     if (!_live_effect.empty()) {
         return nullptr;  // the live value IS the user's own choice
@@ -1578,6 +1588,7 @@ void Leds::render() {
     if (setting_effect != _last_setting_effect) {
         _last_setting_effect = setting_effect;
         _hook.manualChoice();
+        _idle_off.wake(now_ms());
     }
 
     int effect   = effectiveEffect();
@@ -1655,6 +1666,7 @@ Error Leds::pollLine(char* line) {
         }
         _was_running = !idle;
         uint32_t now = now_ms();
+        _idle_off.update(!idle, now, static_cast<uint32_t>(_idle_timeout->get()) * 60000U);
         if (now - _last_frame >= static_cast<uint32_t>(_frame_ms)) {
             _last_frame = now;
             render();

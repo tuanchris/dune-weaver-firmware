@@ -133,7 +133,7 @@ namespace SandStatus {
             o += ",\"led\":{";
             member_str(o, "effect", d.led_effect);
             // "active" is what the strip is showing right now.  It differs from
-            // "effect" whenever a state hook or Still Sands is overriding the
+            // "effect" whenever a state hook, Still Sands or $LED/IdleTimeout is overriding the
             // user's choice, and "override" says which -- a client that reads
             // only "effect" will tell the user the LEDs are on while a
             // $LED/IdleEffect=off table sits dark.

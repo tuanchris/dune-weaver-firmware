@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 /*
   Which LED state hook applies, and whether the user's own effect choice has
   suspended it.
@@ -62,4 +64,43 @@ private:
 
     Cat _cat    = CatNone;
     int _manual = kNever;
+};
+
+/*
+  $LED/IdleTimeout: turn the strip off once the machine has sat Idle for N
+  minutes (the Pi's "LED idle timeout").  busy = machine not Idle/Alarm, so a
+  paused pattern (Hold) keeps the strip on while a playlist's between-patterns
+  pause does not -- the Pi starts the same timer at every such pause, and a
+  looping playlist with a long pause is the very table that wants it.
+
+  The off is latched and in memory only, like Still Sands: it clears when the
+  table gets busy again or the user touches the LEDs (wake), and the timer
+  restarts from there.  Std-only so it is unit-testable in [env:tests].
+*/
+class LedIdleOff {
+public:
+    // Call every frame.  timeout_ms 0 = disabled.  True while the strip
+    // should be forced off.  Wrap-safe: now - _since on uint32_t.
+    bool update(bool busy, uint32_t now, uint32_t timeout_ms) {
+        if (busy || timeout_ms == 0) {
+            wake(now);
+            return false;
+        }
+        if (!_off && now - _since >= timeout_ms) {
+            _off = true;
+        }
+        return _off;
+    }
+
+    // The user changed something on the LEDs: light them, restart the timer.
+    void wake(uint32_t now) {
+        _since = now;
+        _off   = false;
+    }
+
+    bool off() const { return _off; }
+
+private:
+    uint32_t _since = 0;
+    bool     _off   = false;
 };
