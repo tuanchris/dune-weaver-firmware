@@ -34,6 +34,11 @@ table exists: the **DWG "Desert Compass"**.)
   `$Sand/HomingMode` + `$Sand/ThetaOffset`, preferred over raw `$H` which always
   does sensor homing; `after_homing` re-centers to 0,0). Crash/sensorless homing
   is **not** implemented.
+  First Weave's config homes **both** axes positive with the switches still on
+  `limit_neg_pin` (the Y sensor sits at full extension), so upstream's PrePulloff
+  (side picked by which pin reads active) drove an already-made switch further in,
+  rho into its hard stop. The DW fork backs off against the homing direction
+  (`Machine/HomingNudge.h`, unit-tested) by 2 x `pulloff_mm`, once, then alarms.
 - **LEDs**: 49 WS2812 on `gpio.32`, the S pin of the J18 TTL header (owner,
   2026-11-28; the strip's 12 V and GND go on the same header), color order
   **RGB**, via RMT (channel 6 with 2 memory blocks — refill-ISR slack against

@@ -1,4 +1,5 @@
 #include "Homing.h"
+#include "HomingNudge.h"
 
 #include "../System.h"    // sys.*
 #include "../Stepper.h"   // st_wake
@@ -199,6 +200,11 @@ namespace Machine {
                     travel    = axisConfig->_maxTravel;
                     break;
                 case Machine::Homing::Phase::PrePulloff:
+                    // DW fork: back a made switch off by twice the pulloff, once;
+                    // still made after that = HomingFailPulloff (cycleStop).
+                    axis_rate = homing->_feedRate;
+                    travel    = 2 * axisConfig->commonPulloff();
+                    break;
                 case Machine::Homing::Phase::SlowApproach:
                 case Machine::Homing::Phase::Pulloff0:
                 case Machine::Homing::Phase::Pulloff1:
@@ -223,22 +229,19 @@ namespace Machine {
             // Set target direction based on various factors
             switch (phase) {
                 case Machine::Homing::Phase::PrePulloff: {
-                    // For PrePulloff, the motion depends on which switches are active.
+                    // DW fork: back a made switch off against the homing
+                    // direction (HomingNudge.h has the rule and why).
                     MotorMask axisMotors = Machine::Axes::axes_to_motors(1 << axis);
                     bool      posLimited = bits_are_true(Machine::Axes::posLimitMask, axisMotors);
                     bool      negLimited = bits_are_true(Machine::Axes::negLimitMask, axisMotors);
-                    if (posLimited && negLimited) {
-                        log_error("Both positive and negative limit switches are active for axis " << axes->axisName(axis));
-                        // xxx need to abort somehow
-                        return;
+                    bool      pos        = homing->_positiveDirection;
+                    bool      homeSide   = false;
+                    for (auto m : axisConfig->_motors) {
+                        if (m && (m->_allPin.defined() || (pos ? m->_posPin : m->_negPin).defined())) {
+                            homeSide = true;
+                        }
                     }
-                    if (posLimited) {
-                        distance[axis] = -travel;
-                    } else if (negLimited) {
-                        distance[axis] = travel;
-                    } else {
-                        distance[axis] = 0;
-                    }
+                    distance[axis] = travel * homingNudgeSign(pos, posLimited, negLimited, homeSide);
                 } break;
 
                 case Machine::Homing::Phase::FastApproach:
