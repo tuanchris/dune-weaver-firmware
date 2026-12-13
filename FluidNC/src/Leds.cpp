@@ -6,6 +6,7 @@
 
 #include "Machine/MachineConfig.h"
 #include "Settings.h"
+#include "Pins/GPIOPinDetail.h"  // $LED/Pin: free output pins
 #include "Serial.h"  // allChannels
 #include "Types.h"   // state_is, State
 #include "Kinematics/ThetaRho.h"  // ballAngle() for the 'ball' effect
@@ -265,14 +266,110 @@ void Leds::afterParse() {
     }
 }
 
+namespace {
+    // Free pins the strip may still not move to: the boot-strapping pins (a
+    // strip input or level shifter holding one at reset can stop the board
+    // booting) and the UART0 console, per Espressif's datasheets; on the S3
+    // also 19/20, its USB D-/D+, and 35-37, the octal flash/PSRAM bus on
+    // modules that have one (GPIOPinDetail already leaves out 26-34).  On the
+    // ESP32 also 9/10, wired to the flash chip on WROOM modules, and 29, which
+    // GPIOPinDetail lists but the chip doesn't have.  data_pin itself is
+    // always allowed.
+    bool ledPinReserved(int gpio) {
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+        static const int reserved[] = { 0, 3, 19, 20, 35, 36, 37, 43, 44, 45, 46 };
+#else
+        static const int reserved[] = { 0, 1, 2, 3, 5, 9, 10, 12, 15, 29 };
+#endif
+        for (int p : reserved) {
+            if (p == gpio) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // $LED/Pin refuses a GPIO the strip can't take, so a bad pick never
+    // reaches the next boot (which would fall back to data_pin anyway).
+    class LedPinSetting : public IntSetting {
+    public:
+        using IntSetting::IntSetting;
+        Error setStringValue(std::string_view s) override {
+            std::string str(s);
+            char*       end = nullptr;
+            long        v   = strtol(str.c_str(), &end, 10);
+            while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') {
+                end++;
+            }
+            if (end == str.c_str() || *end) {
+                return Error::BadNumberFormat;
+            }
+            Leds* leds = Leds::instance();
+            if (v != -1 && !(leds && leds->pinChoice(int(v)))) {
+                log_warn("leds: GPIO " << int(v) << " is in use, input-only or a boot pin; choose one of " << (leds ? leds->pinChoices() : ""));
+                return Error::InvalidValue;
+            }
+            Error err = IntSetting::setStringValue(s);
+            if (err == Error::Ok && leds) {
+                int next = v < 0 ? leds->configGpio() : int(v);
+                if (next != leds->pinGpio()) {
+                    log_info("leds: data on GPIO " << next << " after a restart");
+                }
+            }
+            return err;
+        }
+    };
+}
+
+bool Leds::pinChoice(int gpio) const {
+    return gpio == _config_gpio || gpio == _gpio || (gpio >= 0 && Pins::GPIOPinDetail::freeOutput(gpio) && !ledPinReserved(gpio));
+}
+
+std::string Leds::pinChoices() const {
+    std::string s;
+    for (int g = 0; g < Pins::GPIOPinDetail::nGPIOPins; g++) {
+        if (pinChoice(g)) {
+            if (!s.empty()) {
+                s += ',';
+            }
+            s += std::to_string(g);
+        }
+    }
+    return s;
+}
+
 void Leds::init() {
     if (!_data_pin.defined()) {
         log_warn("leds: no data_pin configured");
         return;
     }
 
-    _data_pin.setAttr(Pin::Attr::Output);
-    auto gpio = _data_pin.getNative(Pin::Capabilities::Output | Pin::Capabilities::Native);
+    if (!_pin_set) {
+        // Read at boot only: a change applies after a restart.
+        _pin_set = holdOk(new LedPinSetting(
+            "LED data pin GPIO (-1 = data_pin)", EXTENDED, WG, NULL, "LED/Pin", -1, -1, Pins::GPIOPinDetail::nGPIOPins - 1));
+    }
+    _config_gpio = _data_pin.getNative(Pin::Capabilities::Output | Pin::Capabilities::Native);
+    _gpio        = _config_gpio;
+    int want     = _pin_set->get();
+    if (want >= 0 && want != _config_gpio) {
+        // Checked again here, not only on set: a config edited since may have
+        // claimed the pin, and a stored pick must never stop the board booting.
+        if (pinChoice(want)) {
+            try {
+                _pin_override = Pin::create("gpio." + std::to_string(want));
+                _gpio         = want;
+            } catch (...) {
+                log_warn("leds: couldn't take GPIO " << want << " for $LED/Pin; using " << _data_pin.name());
+            }
+        } else {
+            log_warn("leds: $LED/Pin=" << want << " isn't free here; using " << _data_pin.name());
+        }
+    }
+    Pin& pin = _gpio == _config_gpio ? _data_pin : _pin_override;
+
+    pin.setAttr(Pin::Attr::Output);
+    auto gpio = _gpio;
 
     rmt_config_t cfg            = {};
     cfg.rmt_mode                = RMT_MODE_TX;
@@ -358,7 +455,7 @@ void Leds::init() {
     // homing.
     _last_setting_effect = _effect->get();
 
-    log_info("leds: " << _num_leds << (_order.rgbw() ? " RGBW" : " RGB") << " on pin " << _data_pin.name() << " order "
+    log_info("leds: " << _num_leds << (_order.rgbw() ? " RGBW" : " RGB") << " on pin " << pin.name() << " order "
                       << enumName(ledOrders, _applied_order));
 
     _ready    = true;

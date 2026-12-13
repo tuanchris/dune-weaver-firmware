@@ -31,6 +31,10 @@ namespace Pins {
 
         GPIOPinDetail(pinnum_t index, PinOptionsParser options);
 
+        // DW fork: a native output GPIO that nothing in the config has claimed
+        // (what $LED/Pin may move the strip to).
+        static bool freeOutput(pinnum_t index);
+
         PinCapabilities capabilities() const override;
 
         // I/O:

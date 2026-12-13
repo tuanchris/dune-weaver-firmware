@@ -196,6 +196,7 @@ curl "$B/command?plain=\$LED/Speed=50"           # animation speed 1..255
 curl "$B/command?plain=\$LED/Intensity=128"      # 0..255, WLED's 2nd slider (see below); 128 = default look
 curl "$B/command?plain=\$LED/Count=60"           # strip length 1..400, applies on the next frame (idle/paused)
 curl "$B/command?plain=\$LED/Order=GRB"          # wire color order (GRB, RGB, ..., GRBW), next frame (idle/paused)
+curl "$B/command?plain=\$LED/Pin=18"             # data GPIO in place of data_pin (-1 = data_pin), after a restart
 curl "$B/command?plain=\$LED/White=accurate"     # RGBW strips only: none|brighter|accurate|max
 ```
 
@@ -204,6 +205,20 @@ curl "$B/command?plain=\$LED/White=accurate"     # RGBW strips only: none|bright
 the file. Setting it back to the config value clears the override. A shorter count
 blanks the tail it drops. `$/leds/num_leds=` is no longer accepted at runtime (it
 changed the count without resizing the buffers).
+
+**LED data pin:** same shape again — `data_pin` in config.yaml is the factory pin
+and `$LED/Pin` (NVS) moves the strip to another GPIO, read at boot only, so it
+applies after a restart (`$Bye`). `-1` (default) = `data_pin`. It accepts only
+`data_pin`, the GPIO in use, or a native output GPIO no config item claims that
+isn't a boot-strapping or console pin (ESP32: not 0, 1, 2, 3, 5, 9, 10, 12, 15,
+29 — 9/10 are the flash on WROOM modules, 29 doesn't exist; S3: not 0, 3, 19,
+20, 35, 36, 37, 43, 44, 45, 46 — 35-37 are octal flash/PSRAM on some modules); anything else answers `Invalid value` and logs the
+choices. `/sand_settings` lists them as `"LED/Pins"` (e.g. `"4,18,19,22,23,25,26,27,32"`
+on a DLC32 V2.1), with `"LED/PinActive"` (driving the strip since boot) and
+`"LED/PinConfig"` (`data_pin`); `LED/Pin` differing from the active pin = a
+restart pending. A stored pin that isn't free at boot (a config edited since)
+is logged and `data_pin` used, so a pick can never stop the board booting. The
+override is its own pin, never written into config.yaml by `$CD`.
 
 **LED color order:** same shape — `color_order` in config.yaml is the factory
 default and `$LED/Order` (NVS) overrides it: any of the 30 valid orders (a

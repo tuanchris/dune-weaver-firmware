@@ -99,6 +99,11 @@ namespace Pins {
 #endif
     }
 
+    bool GPIOPinDetail::freeOutput(pinnum_t index) {
+        return index < nGPIOPins && !_claimed[index] &&
+               GetDefaultCapabilities(index).has(PinCapabilities::Native | PinCapabilities::Output);
+    }
+
     GPIOPinDetail::GPIOPinDetail(pinnum_t index, PinOptionsParser options) :
         PinDetail(index), _capabilities(GetDefaultCapabilities(index)), _attributes(Pins::PinAttributes::Undefined) {
         // NOTE:

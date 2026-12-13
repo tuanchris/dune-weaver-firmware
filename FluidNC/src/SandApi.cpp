@@ -682,7 +682,7 @@ std::string SandApi::settingsJson() {
     static const char* const keys[] = {
         "THR/Feed",         "Sand/HomingMode",  "Sand/ThetaOffset", "Sand/HomeOnBoot",
         "LED/Effect",      "LED/Palette",      "LED/Color",             "LED/Color2",
-        "LED/Brightness",  "LED/Speed",        "LED/Intensity",         "LED/Count",             "LED/Order",             "LED/White",             "LED/RunEffect",         "LED/IdleEffect",        "LED/IdleTimeout",
+        "LED/Brightness",  "LED/Speed",        "LED/Intensity",         "LED/Count",             "LED/Pin",               "LED/Order",            "LED/White",             "LED/RunEffect",         "LED/IdleEffect",        "LED/IdleTimeout",
         "LED/Direction",   "LED/Align",      "LED/BallSize",
         "LED/BallBg",      "LED/BallBright", "LED/BallBgBright",
         "Playlist/Mode",   "Playlist/Shuffle", "Playlist/PauseTime",    "Playlist/PauseFromStart",
@@ -702,8 +702,13 @@ std::string SandApi::settingsJson() {
     // Read-only, not a setting: how many $LED/Palette ids this firmware has
     // (WLED's palettes, which also recolor the color effects). Absent before
     // them, which is how the app knows to offer only the original eight.
-    if (Leds::instance()) {
+    if (Leds* leds = Leds::instance()) {
         kv.emplace_back("LED/Palettes", std::to_string(LedPalettes::kCount));
+        // $LED/Pin's picker: the GPIO driving the strip since boot, config.yaml's
+        // data_pin (what -1 means), and every GPIO $LED/Pin accepts.
+        kv.emplace_back("LED/PinActive", std::to_string(leds->pinGpio()));
+        kv.emplace_back("LED/PinConfig", std::to_string(leds->configGpio()));
+        kv.emplace_back("LED/Pins", leds->pinChoices());
     }
     return SandStatus::encode_object(kv);
 }

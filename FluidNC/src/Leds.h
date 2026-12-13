@@ -149,6 +149,15 @@ public:
     int          liveBrightness() { return _live_bright.empty() ? -1 : atoi(_live_bright.c_str()); }
     bool         rgbw() const { return _order.rgbw(); }  // 4-byte strip (color_order has a W)
 
+    // $LED/Pin: the GPIO driving the strip since boot, config.yaml's data_pin,
+    // whether a GPIO may be chosen (data_pin, the one in use, or a free output
+    // pin that isn't a boot-strapping or console pin), and every such GPIO as
+    // "2,4,13,..." for /sand_settings.
+    int         pinGpio() const { return _gpio; }
+    int         configGpio() const { return _config_gpio; }
+    bool        pinChoice(int gpio) const;
+    std::string pinChoices() const;
+
     // Channel interface; receives status reports, produces no input
     size_t write(uint8_t data) override;
     Error  pollLine(char* line) override;
@@ -267,6 +276,12 @@ private:
 
     // Configuration
     Pin         _data_pin;
+    // $LED/Pin's GPIO when it differs from data_pin.  Its own Pin, never
+    // swapped into _data_pin, so a config dump ($CD) keeps the factory pin.
+    Pin         _pin_override;
+    IntSetting* _pin_set     = nullptr;
+    int         _gpio        = -1;  // driving the strip since boot
+    int         _config_gpio = -1;  // config.yaml's data_pin
     int         _num_leds    = 30;
     std::string _color_order = "GRB";
     int         _frame_ms    = 33;

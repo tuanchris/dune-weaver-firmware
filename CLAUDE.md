@@ -48,7 +48,10 @@ table exists: the **DWG "Desert Compass"**.)
   only the **default** of the NVS
   `$LED/Count` (the app sets the count there; it resizes on the next frame), so
   editing the file does nothing on a table whose count was set — same shape as
-  `hostname`/`$Hostname`. `color_order` is likewise only the default of the NVS
+  `hostname`/`$Hostname`. `data_pin` is the factory pin of the NVS `$LED/Pin`
+  (read at boot; its own `Pin`, never swapped into `_data_pin`, so `$CD` keeps the
+  factory pin; only free, non-strapping output GPIOs, listed as `LED/Pins` in
+  `/sand_settings`). `color_order` is likewise only the default of the NVS
   `$LED/Order` (the app's Settings › LED strip picker; swapped on the next frame,
   reallocating the wire buffer for 3 <-> 4 bytes/pixel), and both `num_leds` and
   `color_order` are hidden from runtime `$/leds/...` writes, which skipped the
