@@ -124,6 +124,7 @@ curl "$B/command?plain=\$Sand/HomingMode"          # read current mode
 # Theta zero offset / "Sensor Offset" (degrees; persisted; -360..360; default 0):
 curl "$B/command?plain=\$Sand/ThetaOffset=90"      # pattern theta=0 sits 90 deg from home
 curl "$B/command?plain=\$Sand/ThetaOffset"         # read current offset
+curl "$B/command?plain=\$Sand/HomeOnBoot=OFF"    # skip homing at boot (ON, the default, homes even with no startup line)
 ```
 
 - `/sand_home`, `$Sand/Home`, playlist homes (`$Playlist/AutoHome`, the auto-play

@@ -680,7 +680,7 @@ std::string SandApi::timeJson() {
 std::string SandApi::settingsJson() {
     // App-relevant settings, returned as strings (the app casts numeric ones).
     static const char* const keys[] = {
-        "THR/Feed",         "Sand/HomingMode",  "Sand/ThetaOffset",
+        "THR/Feed",         "Sand/HomingMode",  "Sand/ThetaOffset", "Sand/HomeOnBoot",
         "LED/Effect",      "LED/Palette",      "LED/Color",             "LED/Color2",
         "LED/Brightness",  "LED/Speed",        "LED/Intensity",         "LED/Count",             "LED/Order",             "LED/White",             "LED/RunEffect",         "LED/IdleEffect",        "LED/IdleTimeout",
         "LED/Direction",   "LED/Align",      "LED/BallSize",

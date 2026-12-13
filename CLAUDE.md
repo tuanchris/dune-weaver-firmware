@@ -33,7 +33,8 @@ table exists: the **DWG "Desert Compass"**.)
   (`macros: startup_line0: $Sand/Home` — the mode-aware home that honors
   `$Sand/HomingMode` + `$Sand/ThetaOffset`, preferred over raw `$H` which always
   does sensor homing; `after_homing` re-centers to 0,0). Crash/sensorless homing
-  is **not** implemented.
+  is **not** implemented. `$Sand/HomeOnBoot=OFF` (NVS, default ON) skips a homing
+  startup line; ON homes at boot even with none (`protocol_run_startup_lines`).
   First Weave's config homes **both** axes positive with the switches still on
   `limit_neg_pin` (the Y sensor sits at full extension), so upstream's PrePulloff
   (side picked by which pin reads active) drove an already-made switch further in,

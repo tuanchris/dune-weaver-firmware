@@ -44,6 +44,8 @@ EnumSetting* homing_mode;
 
 IntSetting* theta_offset;
 
+EnumSetting* home_on_boot;
+
 StringSetting* sand_password;
 
 void make_coordinate(CoordIndex index, const char* name) {
@@ -106,6 +108,10 @@ void make_settings() {
     // Theta zero offset in degrees (UI "Sensor Offset"); applied at home time by
     // both homing modes -- see protocol_main_loop in Protocol.cpp.
     theta_offset = holdOk(new IntSetting("Theta zero offset (deg)", EXTENDED, WG, NULL, "Sand/ThetaOffset", 0, -360, 360));
+
+    // Whether to automatically home on boot (ON by default).  Consulted at
+    // boot time only, so holdOk is safe while a job is paused.
+    home_on_boot = holdOk(new EnumSetting("Home on boot", EXTENDED, WG, NULL, "Sand/HomeOnBoot", 1, &onoffOptions));
 
     // Sand API password (see SettingsDefinitions.h).  Enforced by the HTTP
     // control routes (WebServer.cpp), the only network control surface (no

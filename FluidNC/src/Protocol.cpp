@@ -662,9 +662,38 @@ void protocol_execute_realtime() {
     }
 }
 
+static bool is_home_startup_line(const std::string& gcode) {
+    size_t start = 0;
+    while (start < gcode.size() && (gcode[start] == ' ' || gcode[start] == '\t' || gcode[start] == '\r' || gcode[start] == '\n')) {
+        ++start;
+    }
+    size_t end = gcode.size();
+    while (end > start && (gcode[end - 1] == ' ' || gcode[end - 1] == '\t' || gcode[end - 1] == '\r' || gcode[end - 1] == '\n')) {
+        --end;
+    }
+    std::string trimmed = gcode.substr(start, end - start);
+    return strcasecmp(trimmed.c_str(), "$Sand/Home") == 0 || strcasecmp(trimmed.c_str(), "$H") == 0;
+}
+
 static void protocol_run_startup_lines() {
-    config->_macros->_startup_line0.run(&allChannels);
-    config->_macros->_startup_line1.run(&allChannels);
+    const bool homeOnBoot = !home_on_boot || home_on_boot->get() != 0;
+    bool       ranHome    = false;
+
+    Macro* lines[] = { &config->_macros->_startup_line0, &config->_macros->_startup_line1 };
+    for (Macro* m : lines) {
+        if (is_home_startup_line(m->get())) {
+            if (!homeOnBoot) {
+                log_info("Skipping " << m->name() << " ($Sand/HomeOnBoot=OFF)");
+                continue;
+            }
+            ranHome = true;
+        }
+        m->run(&allChannels);
+    }
+
+    if (homeOnBoot && !ranHome) {
+        protocol_send_event(&startHomeEvent);
+    }
 }
 
 static void protocol_do_soft_restart() {
