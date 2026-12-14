@@ -35,6 +35,16 @@ table exists: the **DWG "Desert Compass"**.)
   does sensor homing; `after_homing` re-centers to 0,0). Crash/sensorless homing
   is **not** implemented. `$Sand/HomeOnBoot=OFF` (NVS, default ON) skips a homing
   startup line; ON homes at boot even with none (`protocol_run_startup_lines`).
+- **Boot behavior is a contract with First Weave** (the website's setup wizard,
+  `dune-weaver-website` `installer/pages/fluidnc/setup/SetupWizard.tsx`). It
+  strips `startup_line0` during setup and restarts the board after every config
+  write, starting at step 5, before directions or homing have been checked. It
+  sends `$Sand/HomeOnBoot=OFF` before that first restart and the user's choice at
+  its Startup step. Before tagging a change to what the board does at boot
+  (homing, auto-play, startup lines, a new NVS default), run First Weave on a
+  fresh install through step 5 and the homing steps. v0.3.3's default (home at
+  boot with no startup line) homed unchecked tables at step 5 (`ALARM:9`, then
+  "Could not upload!") until the wizard sent the setting.
   First Weave's config homes **both** axes positive with the switches still on
   `limit_neg_pin` (the Y sensor sits at full extension), so upstream's PrePulloff
   (side picked by which pin reads active) drove an already-made switch further in,
