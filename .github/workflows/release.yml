@@ -166,3 +166,14 @@ jobs:
             # one retry in case the branch advanced between fetch and push
             git push origin "HEAD:$BRANCH" || { git pull --rebase origin "$BRANCH" && git push origin "HEAD:$BRANCH"; }
           fi
+      - name: Publish the debug symbols
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Each board's firmware.elf, staged by build-dw-release.py into
+          # release/<tag>-elf/ (outside release/<tag>/, so the step above never
+          # commits ~43 MB per board). A crash record's backtrace addresses
+          # decode only against the exact build's ELF. Runs last, so a failure
+          # here cannot block the artifact commit the installer depends on.
+          TAG="$DW_RELEASE_TAG"
+          gh release upload "$TAG" "release/$TAG-elf"/*.elf --clobber

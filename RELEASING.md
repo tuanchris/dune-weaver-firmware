@@ -140,6 +140,27 @@ unprefixed copy of the **ESP32** image under that name.
   `<mcu>-firmware.bin`, chosen against the board's own reported target, and fall
   back to `firmware.bin` for releases up to v0.1.18.
 
+## Debug symbols (`<mcu>-firmware.elf`)
+
+Every release also publishes each board's `firmware.elf` as a release asset
+(`esp32-firmware.elf`, `esp32s3-firmware.elf`). After a panic or watchdog reset
+the table writes `crash:` lines (cause plus backtrace PCs) into `/sand_log` and
+`crash-0.log`, and those addresses decode only against the ELF of the exact
+build that crashed:
+
+```sh
+gh release download v0.3.4 -p esp32-firmware.elf
+~/.platformio/packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-addr2line \
+  -pfiaC -e esp32-firmware.elf 0x400d1234 0x400d5678
+```
+
+(S3: `toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-addr2line`.)
+`build-dw-release.py` stages them in `release/<tag>-elf/`, **beside**
+`release/<tag>/` rather than in it, because the workflow commits that directory
+to the default branch and each ELF is ~43 MB. The upload is the workflow's last
+step, so a failure there cannot block the artifact commit. Releases before
+v0.3.4-rc1 kept no ELF: their backtraces cannot be decoded.
+
 ## The manifest
 
 `manifest.json` follows the [fluid-installer](https://github.com/breiler/fluid-installer)

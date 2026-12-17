@@ -108,9 +108,14 @@ envs = ", ".join(t["env"] for t in TARGETS)
 print("Building Dune Weaver Firmware release %s (envs: %s)\n" % (tag, envs))
 
 relPath = os.path.join("release", tag)
-if os.path.exists(relPath):
-    shutil.rmtree(relPath)
-os.makedirs(relPath)
+# Debug symbols sit beside, never inside, release/<tag>/: CI commits that
+# directory to the default branch, and each ELF is ~43 MB. They are published
+# as release assets only -- the one way to decode a crash record's backtrace.
+elfPath = relPath + "-elf"
+for d in (relPath, elfPath):
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(d)
 
 bootapp_src = os.path.join(
     os.path.expanduser("~"), ".platformio", "packages",
@@ -205,6 +210,11 @@ for target in TARGETS:
         print("  image %-12s %8d bytes @ %-9s -> %s"
               % (name, os.path.getsize(src), offset, dstName))
 
+    elf = os.path.join(buildDir, "firmware.elf")
+    if not os.path.isfile(elf):
+        sys.exit("Missing build artifact: %s" % elf)
+    shutil.copy(elf, os.path.join(elfPath, mcu + "-firmware.elf"))
+
 # 2. One manifest covering every target — this is what the installer reads.
 with open(os.path.join(relPath, "manifest.json"), "w") as f:
     json.dump(build_manifest(TARGETS), f, indent=2)
@@ -225,4 +235,4 @@ for target in TARGETS:
             z.write(os.path.join(relPath, entry), entry)
     print("  %s" % os.path.basename(zipName))
 
-print("\nRelease staged in %s/" % relPath)
+print("\nRelease staged in %s/ (debug symbols in %s/)" % (relPath, elfPath))
