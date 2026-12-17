@@ -3,6 +3,8 @@
 
 #include "RingLog.h"
 
+#include "CrashRecord.h"  // panic reason + backtraces the last reset left (DW diag)
+
 #include "Driver/localfs.h"  // localfsName, sdName
 #include "Driver/restart.h"  // restart_reason_name()
 #include "FluidPath.h"
@@ -114,6 +116,9 @@ void RingLog::boot() {
 }
 
 void RingLog::saveCrash() {
+    // Logged (into this session's ring and serial) even when no crash log is
+    // written below, and cleared either way so a later boot cannot repeat it.
+    std::string record = CrashRecord::take();
     if (_loopSkip) {
         _loopSkip = false;
         log_warn("Crash boot " << _crashStreak << " in a row: not saved, crash-0..2.log keep the first ones");
@@ -132,6 +137,7 @@ void RingLog::saveCrash() {
         return;
     }
     std::fprintf(f, "Log before a %s reset, firmware %s\n", restart_reason_name(), git_info);
+    std::fputs(record.c_str(), f);
     char     buf[256];
     uint32_t pos = _crashStart;
     size_t   n;

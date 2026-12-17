@@ -390,7 +390,45 @@ namespace {
         return Error::Ok;
     }
     UserCommand testTcpCmd(NULL, "Test/Tcp", testTcp, nullptr, WG, false);
+    // Crash-record probes (CrashRecord.cpp), each run in the calling task --
+    // the poller, for /command and serial.  $Test/Hang blocks it 130 s (task
+    // WDT, poller blocked); $Test/Spin busy-loops 130 s (task WDT, poller
+    // running); $Test/DoubleFree frees one block twice (the field signature);
+    // $Test/Null stores through a null pointer (an exception, not abort()).
+    Error testHang(const char*, AuthenticationLevel, Channel&) {
+        vTaskDelay(pdMS_TO_TICKS(130000));
+        return Error::Ok;
+    }
+    Error testSpin(const char*, AuthenticationLevel, Channel&) {
+        for (uint32_t end = millis() + 130000; int32_t(end - millis()) > 0;) {}
+        return Error::Ok;
+    }
+    Error testDoubleFree(const char*, AuthenticationLevel, Channel&) {
+        void* volatile p = heap_caps_malloc(64, MALLOC_CAP_8BIT);
+        heap_caps_free(p);
+        heap_caps_free(p);
+        return Error::Ok;
+    }
+    Error testNull(const char*, AuthenticationLevel, Channel&) {  // StoreProhibited, not abort()
+        *static_cast<volatile int*>(nullptr) = 0;
+        return Error::Ok;
+    }
+    // $Test/Starve: a core-0 task above the poller's priority spins 130 s, so
+    // the poller starves while preempted (task WDT, "bt interrupted" = spinner).
+    void starveTask(void*) {
+        for (uint32_t end = millis() + 130000; int32_t(end - millis()) > 0;) {}
+        vTaskDelete(nullptr);
+    }
+    Error testStarve(const char*, AuthenticationLevel, Channel&) {
+        xTaskCreatePinnedToCore(starveTask, "dwstarve", 2048, nullptr, 5, nullptr, 0);
+        return Error::Ok;
+    }
     UserCommand testPanicCmd(NULL, "Test/Panic", testPanic, nullptr, WG, false);
+    UserCommand testStarveCmd(NULL, "Test/Starve", testStarve, nullptr, WG, false);
+    UserCommand testNullCmd(NULL, "Test/Null", testNull, nullptr, WG, false);
+    UserCommand testHangCmd(NULL, "Test/Hang", testHang, nullptr, WG, false);
+    UserCommand testSpinCmd(NULL, "Test/Spin", testSpin, nullptr, WG, false);
+    UserCommand testDoubleFreeCmd(NULL, "Test/DoubleFree", testDoubleFree, nullptr, WG, false);
     UserCommand testExhaustCmd(NULL, "Test/Exhaust", testExhaust, nullptr, WG, false);
 #endif
 }

@@ -52,7 +52,11 @@ curl "$B/sand_log"           # rolling session log (last ~8KB, "[+uptime_s] @epo
                              #   watchdog, $Bye, OTA) come first, as "prev [+N] ..." lines above a
                              #   "=== reboot (<reason>) ===" line; a power cycle clears them
 curl "$B/crash-0.log"        # the log from before the last panic/watchdog/brownout reset, saved to
-                             #   littlefs at the next boot (crash-1.log, crash-2.log = older); 404 = none
+                             #   littlefs at the next boot (crash-1.log, crash-2.log = older); 404 = none.
+                             #   After a panic/WDT its "crash:" lines (also in /sand_log) give the cause,
+                             #   the poller's step, and backtrace PCs; decode them with the build's ELF
+                             #   (each release ships it: esp32-firmware.elf / esp32s3-firmware.elf):
+                             #   xtensa-esp32-elf-addr2line -pfiaC -e esp32-firmware.elf 0x400d1234 ...
 curl "$B/command?plain=\$Log/SD=ON"   # also append the log to the SD card (default OFF), at idle only,
 curl "$B/sd/logs/dw.log"     #   at most once a minute; rotates at 256 KB to dw.1.log. Survives power
                              #   cuts, but a cut DURING an append can damage the card's FAT

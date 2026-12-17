@@ -53,6 +53,7 @@ namespace WebUI {
 
 //embedded response file if no files on LocalFS
 #include "NoFile.h"
+#include "../CrashRecord.h"  // WDT feed stamps for the crash record
 
 namespace WebUI {
     // Error codes for upload
@@ -502,6 +503,7 @@ namespace WebUI {
             }
             remaining -= n;
             esp_task_wdt_reset();
+            CrashRecord::fed();
             if ((++chunks & 63) == 0) {
                 delay(1);  // let IDLE/lwip breathe on very long transfers
             }
@@ -2202,6 +2204,7 @@ namespace WebUI {
         // task (120 s, panic). A chunk landing is progress, so feed it; a stalled
         // client is cut off by the parser after 30 s instead.
         esp_task_wdt_reset();
+        CrashRecord::fed();
         delay_ms(1);
         if (_uploadFile && _upload_status == UploadStatus::ONGOING) {
             //no error write post data
@@ -2334,6 +2337,7 @@ namespace WebUI {
     static const uint32_t WEB_STALL_MS = 30000;
 
     void Web_Server::poll() {
+        CrashRecord::stage("http");  // this module shares the name "wifi" with WiFiConfig
         // Follow the live radio mode rather than the boot-time one: the WiFi
         // module can raise (and drop) a recovery AP at any point while a home
         // network is down, and AP_STA is that AP with the station still

@@ -24,6 +24,7 @@
 #include "Job.h"
 #include "Driver/restart.h"
 #include "HeapReserve.h"
+#include "CrashRecord.h"  // poller breadcrumbs + WDT feed stamps for the crash record
 
 // Web_Server::heapContext shim (WebUI/WebServer.cpp).  Declared here instead
 // of including WebUI/WebServer.h: that header drags in Arduino.h, whose
@@ -204,6 +205,7 @@ void polling_loop(void* unused) {
     // Poll the input sources waiting for a complete line to arrive
     for (; true; /*feedLoopWDT(), */ vTaskDelay(0)) {
         esp_task_wdt_reset();
+        CrashRecord::fed();
 
         // Every operation the poller performs each pass -- channel input +
         // realtime dispatch, the whole web server,
@@ -232,10 +234,13 @@ void polling_loop(void* unused) {
             // Polling without an argument checks for realtime characters
             // Polling with an argument both checks for realtime characters and
             // returns a line-oriented command if one is ready.
+            CrashRecord::stage("pollChannels");
             pollChannels();
             for (auto const& module : Modules()) {
+                CrashRecord::stage(module->name());
                 module->poll();
             }
+            CrashRecord::stage("lines");
 
             // If activeChannel is non-null, it means that we have recieved a line
             // but the task running protocol_main_loop() has not yet picked it up.
@@ -418,6 +423,7 @@ void protocol_main_loop() {
     // Long blocking waits (homing, buffer sync) feed it via
     // protocol_exec_rt_system, which everything pumps while waiting.
     esp_task_wdt_add(NULL);
+    CrashRecord::watchMain();
 
     // ---------------------------------------------------------------------------------
     // Primary loop! Upon a system abort, this exits back to main() to reset the system.
@@ -425,6 +431,7 @@ void protocol_main_loop() {
     // ---------------------------------------------------------------------------------
     for (;; vTaskDelay(0)) {
         esp_task_wdt_reset();
+        CrashRecord::fed();
         if (activeChannel) {
             // The input polling task has collected a line of input
             if (gcode_echo->get()) {
@@ -1262,6 +1269,7 @@ void protocol_exec_rt_system() {
     // sync, dwell) pump this while the main loop is not iterating.  Harmless
     // no-op (ESP_ERR_NOT_FOUND) when called from an unwatched task.
     esp_task_wdt_reset();
+    CrashRecord::fed();
     if (rtSafetyDoor) {
         protocol_do_safety_door();
     }
