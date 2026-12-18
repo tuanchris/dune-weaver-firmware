@@ -45,8 +45,17 @@ namespace {
     // per-chip property rather than a constant, and getting it wrong is
     // invisible: pulses come out a clean multiple too long and the strip
     // simply stays dark. The init() log line reports the measured clock.
-    rmt_item32_t WS2812_ZERO;  // 0.4 us high, 0.85 us low
-    rmt_item32_t WS2812_ONE;   // 0.8 us high, 0.45 us low
+    //
+    // The pulse widths sit inside every datasheet window we ship against:
+    //   original WS2812B: T0H 250-550, T0L 700-1000, T1H 650-950, T1L 300-600 ns
+    //   WS2812B V5:       T0H 220-380, T1H 580-1000, T0L/T1L 580-1000 ns
+    //   WS2815(B):        T0H 220-380, T1H 580-840, T0L >= 900, T1L >= 600 ns
+    // The old 400/850 + 800/450 (NeoPixelBus's numbers) broke the V5 and WS2815
+    // T0H max and both chips' T1L min.  A chip whose 0/1 threshold sat near
+    // 400 ns read some 0 bits as 1, which shows as random white flashes at low
+    // brightness, where nearly every bit on the wire is a 0.
+    rmt_item32_t WS2812_ZERO;  // 0.30 us high, 0.95 us low
+    rmt_item32_t WS2812_ONE;   // 0.75 us high, 0.60 us low
 
     // Our own effects, by id (ids = the EFFECT_* constants).  The ported WLED
     // effects follow them: id kOwnEffects + i = wled::kFx[i].  The names live in
@@ -401,15 +410,15 @@ void Leds::init() {
     auto ticks = [clk_hz](uint32_t ns) -> uint32_t {
         return uint32_t((uint64_t(clk_hz) * ns + 500000000ULL) / 1000000000ULL);
     };
-    WS2812_ZERO.duration0 = ticks(400);
+    WS2812_ZERO.duration0 = ticks(300);
     WS2812_ZERO.level0    = 1;
-    WS2812_ZERO.duration1 = ticks(850);
+    WS2812_ZERO.duration1 = ticks(950);
     WS2812_ZERO.level1    = 0;
-    WS2812_ONE.duration0  = ticks(800);
+    WS2812_ONE.duration0  = ticks(750);
     WS2812_ONE.level0     = 1;
-    WS2812_ONE.duration1  = ticks(450);
+    WS2812_ONE.duration1  = ticks(600);
     WS2812_ONE.level1     = 0;
-    log_debug("leds: RMT " << clk_hz << " Hz, 0/1 high ticks " << ticks(400) << "/" << ticks(800));
+    log_debug("leds: RMT " << clk_hz << " Hz, 0/1 high ticks " << ticks(300) << "/" << ticks(750));
 
     _rng ^= now_ms() * 2654435761U;  // seed the effect RNG
     wled::seed(static_cast<uint16_t>(_rng));
