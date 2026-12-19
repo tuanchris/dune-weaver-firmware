@@ -618,8 +618,12 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   boot SD check) is now pinned; `FileStream::setup()` drops the pin on an
   `EIO`/`ENODEV` open failure, so a glitched or swapped card is re-probed on the next
   use. Read `heap_largest` against that block size, not just the 12k alert floor.
+- **The ESP32 build does not link the framework's WiFi libraries**: it takes the
+  newer set in `FluidNC/ld/esp32/sandtable/` (its README says why and which). The S3
+  build still uses the framework's.
 - **`CrashRecord.cpp` runs inside the panic handler** (link-time `--wrap` of
-  `panic_abort` / `esp_panic_handler`, flags in `platformio.ini`). Everything it calls
+  `panic_abort` / `esp_panic_handler`, flags in `platformio.ini`), and its
+  `heap_caps_free` wrap runs before every free on the board. Everything it calls
   there must be IRAM, allocate nothing, log nothing, and read only memory that
   `readable()` approves; a fault inside it loses that crash's record and IDF's own
   output. Its `crash:` lines (in `/sand_log`, `crash-N.log`) decode only against the

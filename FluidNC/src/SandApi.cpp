@@ -403,10 +403,12 @@ namespace {
         for (uint32_t end = millis() + 130000; int32_t(end - millis()) > 0;) {}
         return Error::Ok;
     }
-    Error testDoubleFree(const char*, AuthenticationLevel, Channel&) {
+    Error testDoubleFree(const char* v, AuthenticationLevel, Channel&) {
         void* volatile p = heap_caps_malloc(64, MALLOC_CAP_8BIT);
-        heap_caps_free(p);
-        heap_caps_free(p);
+        // free() is the WiFi driver's route; =caps frees without it.
+        void (*volatile f)(void*) = v && *v ? heap_caps_free : free;
+        f(p);
+        f(p);
         return Error::Ok;
     }
     Error testNull(const char*, AuthenticationLevel, Channel&) {  // StoreProhibited, not abort()

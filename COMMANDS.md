@@ -57,6 +57,8 @@ curl "$B/crash-0.log"        # the log from before the last panic/watchdog/brown
                              #   the poller's step, and backtrace PCs; decode them with the build's ELF
                              #   (each release ships it: esp32-firmware.elf / esp32s3-firmware.elf):
                              #   xtensa-esp32-elf-addr2line -pfiaC -e esp32-firmware.elf 0x400d1234 ...
+                             #   A double free adds "bad free of <addr>" and "bt earlier free by <task>":
+                             #   the code that freed the block first
 curl "$B/command?plain=\$Log/SD=ON"   # also append the log to the SD card (default OFF), at idle only,
 curl "$B/sd/logs/dw.log"     #   at most once a minute; rotates at 256 KB to dw.1.log. Survives power
                              #   cuts, but a cut DURING an append can damage the card's FAT

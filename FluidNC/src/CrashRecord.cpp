@@ -19,6 +19,9 @@
 //   - the poller's breadcrumb (which step, since when) and how long ago each
 //     WDT-watched task last fed the watchdog: after a task-WDT reset the one
 //     at ~120 s is the task that hung
+//   - for a heap_caps_free() of a block whose canary is gone (a double free,
+//     or an overrun), the block and the last earlier free of that address:
+//     the panic's own backtrace shows only the second free
 // Decode the PCs against the build's ELF:
 //   xtensa-esp32-elf-addr2line -pfiaC -e firmware.elf 0x400d1234 ...
 //
@@ -41,14 +44,35 @@
 #include <xtensa/xtensa_context.h>
 
 #include <cstdio>
+#include <cstdlib>
 
 extern TaskHandle_t pollingTask;  // Protocol.cpp
 
 namespace {
     constexpr uint32_t kMagic = 0x44574352;  // "DWCR"
     constexpr int      kDepth = 24;
+    constexpr int      kFreed     = 128;  // power of two
+    constexpr int      kFreeDepth = 5;
     enum { BT_PANIC, BT_POLLER, BT_MAIN, BT_ISR, BT_COUNT };
     const char* const kBtName[BT_COUNT] = { "panic", "poller", "main", "interrupted" };
+
+    // The last free of a heap address.  Kept in a table indexed by a hash of
+    // the address, not a ring: the allocator hands the same addresses out again
+    // and again, so this reaches much further back for the same 4 KB.
+    struct Freed {
+        uint32_t     addr;
+        TaskHandle_t task;
+        TickType_t   tick;
+        uint32_t     pc[kFreeDepth];
+    };
+    Freed s_freed[kFreed];
+
+    struct BadFree {
+        uint32_t addr;     // 0 = none
+        uint32_t word[3];  // TLSF size word (bit 0: block is free), head canary, size
+        Freed    first;    // addr 0 = no earlier free of it on record
+    };
+    BadFree s_bad;
 
     struct Record {
         uint32_t    magic;
@@ -63,6 +87,9 @@ namespace {
         int8_t      on_cpu[BT_COUNT];  // -1, or the CPU the task was running on
         uint8_t     n[BT_COUNT];
         uint32_t    bt[BT_COUNT][kDepth];
+        BadFree     bad;
+        uint32_t    first_ms;        // from the first free to the panic
+        char        first_task[16];
     };
     __NOINIT_ATTR Record rec;
 
@@ -126,6 +153,55 @@ namespace {
                     out);
     }
 
+    // Runs before every heap_caps_free(), in the freeing task.  The canaries are
+    // the ones CONFIG_HEAP_POISONING_LIGHT writes (IDF multi_heap_poisoning.c);
+    // a bad one here means the real free is about to assert.
+    // noinline: the backtrace below starts at this function's caller, the wrapper.
+    // Not seen: blocks heap_caps_realloc() moved (it frees them internally).
+    IRAM_ATTR __attribute__((noinline)) void note_free(void* p) {
+        uint32_t a = uint32_t(p);
+        if ((a & 3) || !esp_ptr_byte_accessible(p) || s_bad.addr) {
+            return;
+        }
+        Freed&          slot = s_freed[((a >> 2) * 2654435761u) >> (32 - __builtin_ctz(kFreed))];
+        const uint32_t* w    = reinterpret_cast<const uint32_t*>(a);
+        uint32_t        tail = 0;
+        bool            ok   = w[-2] == 0xABBA1234;
+        if (ok && esp_ptr_byte_accessible(reinterpret_cast<const void*>(a + w[-1] + 3))) {
+            for (int i = 0; i < 4; ++i) {  // unaligned when the size is
+                tail |= uint32_t(reinterpret_cast<const uint8_t*>(a)[w[-1] + i]) << (8 * i);
+            }
+        }
+        if (!ok || tail != 0xBAAD5678) {
+            s_bad.word[0] = w[-3];
+            s_bad.word[1] = w[-2];
+            s_bad.word[2] = w[-1];
+            if (slot.addr == a) {
+                s_bad.first = slot;
+            }
+            s_bad.addr = a;
+            return;
+        }
+        slot.addr = 0;  // a half-written slot matches nothing
+        slot.task = xTaskGetCurrentTaskHandle();
+        slot.tick = xTaskGetTickCount();
+        int n     = 0;
+        if (!xPortInIsrContext()) {
+            esp_backtrace_frame_t f = {};
+            esp_backtrace_get_start(&f.pc, &f.sp, &f.next_pc);
+            while (n < kFreeDepth && f.next_pc != 0 && esp_backtrace_get_next_frame(&f)) {
+                uint32_t pc = esp_cpu_process_stack_pc(f.pc);
+                if (pc - uint32_t(&free) >= 32) {  // newlib's free() says nothing
+                    slot.pc[n++] = pc;
+                }
+            }
+        }
+        while (n < kFreeDepth) {
+            slot.pc[n++] = 0;
+        }
+        slot.addr = a;
+    }
+
     IRAM_ATTR int8_t running_on(TaskHandle_t t) {
         for (int i = 0; i < portNUM_PROCESSORS; ++i) {
             if (t && xTaskGetCurrentTaskHandleForCPU(i) == t) {
@@ -175,6 +251,9 @@ namespace {
         TaskHandle_t victim = in_isr ? xTaskGetCurrentTaskHandleForCPU(info->core) : nullptr;
         rec.on_cpu[BT_ISR]  = -1;
         rec.n[BT_ISR]       = victim && victim != pollingTask && victim != s_main ? walk_task(victim, rec.bt[BT_ISR]) : 0;
+        rec.bad             = s_bad;
+        rec.first_ms        = ms_since(s_bad.first.tick, now);
+        copy(rec.first_task, sizeof(rec.first_task), s_bad.first.addr && s_bad.first.task ? pcTaskGetName(s_bad.first.task) : "");
         rec.magic             = kMagic;  // last: a fault above leaves no half record
     }
 }
@@ -194,6 +273,15 @@ extern "C" void __real_esp_panic_handler(panic_info_t* info);
 extern "C" IRAM_ATTR void __wrap_esp_panic_handler(panic_info_t* info) {
     record(info);
     __real_esp_panic_handler(info);
+}
+
+// -Wl,--wrap=heap_caps_free: free(), delete and the WiFi driver all end here.
+extern "C" void __real_heap_caps_free(void* p);
+extern "C" IRAM_ATTR void __wrap_heap_caps_free(void* p) {
+    if (p) {
+        note_free(p);
+    }
+    __real_heap_caps_free(p);
 }
 
 namespace CrashRecord {
@@ -269,6 +357,28 @@ namespace CrashRecord {
             uint8_t count = rec.n[b] <= kDepth ? rec.n[b] : 0;
             for (int i = 0; i < count && n < int(sizeof(line)) - 12; ++i) {
                 n += snprintf(line + n, sizeof(line) - n, " 0x%08x", unsigned(rec.bt[b][i]));
+            }
+            add(line);
+        }
+        if (rec.bad.addr) {
+            snprintf(line,
+                     sizeof(line),
+                     "crash: bad free of 0x%08x, block %s, words 0x%08x 0x%08x 0x%08x",
+                     unsigned(rec.bad.addr),
+                     (rec.bad.word[0] & 1) ? "already free" : "in use",
+                     unsigned(rec.bad.word[0]),
+                     unsigned(rec.bad.word[1]),
+                     unsigned(rec.bad.word[2]));
+            add(line);
+            rec.first_task[sizeof(rec.first_task) - 1] = '\0';
+            int n = rec.bad.first.addr ? snprintf(line,
+                                                  sizeof(line),
+                                                  "crash: bt earlier free by %s %ums before",
+                                                  rec.first_task,
+                                                  unsigned(rec.first_ms)) :
+                                         snprintf(line, sizeof(line), "crash: no earlier free of it on record");
+            for (int i = 0; rec.bad.first.addr && i < kFreeDepth && rec.bad.first.pc[i]; ++i) {
+                n += snprintf(line + n, sizeof(line) - n, " 0x%08x", unsigned(rec.bad.first.pc[i]));
             }
             add(line);
         }
