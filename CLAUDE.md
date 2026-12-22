@@ -629,6 +629,13 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   output. Its `crash:` lines (in `/sand_log`, `crash-N.log`) decode only against the
   crashing build's ELF: releases since v0.3.4-rc1 publish `<mcu>-firmware.elf`
   (RELEASING.md). Verify a change with the `DW_TEST_HOOKS` `$Test/*` crash commands.
+- **The `heap_caps_free` wrap skips a free of a block that is already free**
+  (since v0.3.4-rc4): the ESP32 WiFi driver frees one TX buffer twice, 1 ms apart, from
+  `ppTask → ppProcTxDone → esf_buf_recycle`, which panicked one field table every ~2
+  days, on both WiFi library versions. The skip is logged (`heap: skipped a double
+  free`) and counted in `/sand_status` `double_frees`. A block handed out again
+  between the two frees looks in use, so that double free still corrupts silently; a
+  broken canary on a block in use (an overrun) still panics.
 
 ## Key files
 

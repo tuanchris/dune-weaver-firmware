@@ -241,6 +241,7 @@ void polling_loop(void* unused) {
                 module->poll();
             }
             CrashRecord::stage("lines");
+            CrashRecord::poll();
 
             // If activeChannel is non-null, it means that we have recieved a line
             // but the task running protocol_main_loop() has not yet picked it up.

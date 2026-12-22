@@ -176,6 +176,10 @@ namespace SandStatus {
             o += ",\"heap_largest\":";
             append_int(o, static_cast<int>(d.heap_largest));
         }
+        if (d.double_frees > 0) {
+            o += ",\"double_frees\":";
+            append_int(o, static_cast<int>(d.double_frees));
+        }
         if (d.fw && *d.fw) {
             o += ',';
             member_str(o, "fw", d.fw);

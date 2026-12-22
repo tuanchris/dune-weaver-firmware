@@ -57,8 +57,10 @@ curl "$B/crash-0.log"        # the log from before the last panic/watchdog/brown
                              #   the poller's step, and backtrace PCs; decode them with the build's ELF
                              #   (each release ships it: esp32-firmware.elf / esp32s3-firmware.elf):
                              #   xtensa-esp32-elf-addr2line -pfiaC -e esp32-firmware.elf 0x400d1234 ...
-                             #   A double free adds "bad free of <addr>" and "bt earlier free by <task>":
-                             #   the code that freed the block first
+                             #   An overrun adds "bad free of <addr>" and "bt earlier free by <task>".
+                             #   A double free no longer reboots (v0.3.4-rc4): /sand_log gets "heap:
+                             #   skipped a double free" + "heap: earlier free by <task>" (both backtraces)
+                             #   and /sand_status counts them in "double_frees"
 curl "$B/command?plain=\$Log/SD=ON"   # also append the log to the SD card (default OFF), at idle only,
 curl "$B/sd/logs/dw.log"     #   at most once a minute; rotates at 256 KB to dw.1.log. Survives power
                              #   cuts, but a cut DURING an append can damage the card's FAT
@@ -72,7 +74,8 @@ if no SD configured), `last_reset` (`power_on|software|panic|task_wdt|brownout|�
 panic/wdt/brownout mean a crash), `uptime` (seconds; a drop between polls means
 the board silently rebooted), and heap telemetry: `heap` (free now), `heap_min`
 (low-water since boot), `heap_largest` (largest free block — heap flat while this
-decays = fragmentation heading for an OOM panic).
+decays = fragmentation heading for an OOM panic), and `double_frees` (double frees
+skipped since boot instead of rebooting; omitted when 0).
 
 Identity: `mac` (lowercase STA MAC — the table's stable ID; also in the mDNS TXT
 record as `mac=`, so apps key saved tables by it) and `hostname` (the configured

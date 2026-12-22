@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 // Crash recorder that needs no coredump partition (see CrashRecord.cpp).
@@ -16,6 +17,12 @@ namespace CrashRecord {
 
     // The calling task is the main (protocol) loop; call once.
     void watchMain();
+
+    // Double frees skipped since boot (the block was already free).
+    uint32_t doubleFrees();
+
+    // Poller: logs each skipped double free (block, both backtraces).
+    void poll();
 
     // The record the last reset left, as text lines (also logged), or "" if
     // there is none.  Clears it: a later boot does not report it again.

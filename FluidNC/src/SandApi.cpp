@@ -52,6 +52,7 @@
 #include <sdkconfig.h>      // CONFIG_IDF_TARGET for the status "mcu"
 #include <esp_system.h>     // esp_read_mac() for "mac"
 #include "Driver/restart.h"  // restart_reason_name() for "last_reset"
+#include "CrashRecord.h"     // doubleFrees() for "double_frees"
 #include <esp_timer.h>      // esp_timer_get_time() for the status "uptime"
 #include <esp_heap_caps.h>  // heap_caps_get_largest_free_block() for "heap_largest"
 #include <vector>
@@ -561,6 +562,7 @@ std::string SandApi::statusJson() {
     d.heap         = static_cast<long>(xPortGetFreeHeapSize());
     d.heap_min     = static_cast<long>(heapLowWater);
     d.heap_largest = static_cast<long>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    d.double_frees = static_cast<long>(CrashRecord::doubleFrees());
 
     // Firmware version so the app can offer updates and verify one took
     // after POST /updatefw.

@@ -114,6 +114,11 @@ TEST(SandStatusEncode, HealthFieldsWhenSet) {
     EXPECT_TRUE(has(j, "\"heap_min\":98000"));
     EXPECT_TRUE(has(j, "\"heap_largest\":60000"));
     EXPECT_FALSE(has(j, "\"fw\":"));  // omitted while unset
+    EXPECT_FALSE(has(j, "double_frees"));  // omitted at 0 or unset
+    d.double_frees = 0;
+    EXPECT_FALSE(has(encode(d), "double_frees"));
+    d.double_frees = 2;
+    EXPECT_TRUE(has(encode(d), "\"double_frees\":2"));
 
     d.fw = "v0.1.3 (test)";
     EXPECT_TRUE(has(encode(d), "\"fw\":\"v0.1.3 (test)\""));

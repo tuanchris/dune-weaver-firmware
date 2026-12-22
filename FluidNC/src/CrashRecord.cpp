@@ -19,9 +19,12 @@
 //   - the poller's breadcrumb (which step, since when) and how long ago each
 //     WDT-watched task last fed the watchdog: after a task-WDT reset the one
 //     at ~120 s is the task that hung
-//   - for a heap_caps_free() of a block whose canary is gone (a double free,
-//     or an overrun), the block and the last earlier free of that address:
-//     the panic's own backtrace shows only the second free
+//   - for a heap_caps_free() of a block whose canary is gone (an overrun),
+//     the block and the last earlier free of that address
+// A free of a block the heap already holds as free (the second free of a
+// double free) is skipped instead of asserting: the ESP32 WiFi driver does
+// that from its TX-done path, about every two days on one field table
+// (2026-12).  The poller logs each one (poll()), /sand_status counts them.
 // Decode the PCs against the build's ELF:
 //   xtensa-esp32-elf-addr2line -pfiaC -e firmware.elf 0x400d1234 ...
 //
@@ -73,6 +76,14 @@ namespace {
         Freed    first;    // addr 0 = no earlier free of it on record
     };
     BadFree s_bad;
+
+    // The latest skipped double free, for the poller to log.
+    struct Skipped {
+        BadFree bad;
+        Freed   at;  // the second free
+    };
+    Skipped           s_skip;
+    volatile uint32_t s_skips = 0;
 
     struct Record {
         uint32_t    magic;
@@ -153,53 +164,73 @@ namespace {
                     out);
     }
 
-    // Runs before every heap_caps_free(), in the freeing task.  The canaries are
-    // the ones CONFIG_HEAP_POISONING_LIGHT writes (IDF multi_heap_poisoning.c);
-    // a bad one here means the real free is about to assert.
-    // noinline: the backtrace below starts at this function's caller, the wrapper.
+    // Who is freeing, from where.  Inlined so the walk starts in note_free's
+    // frame (its first step lands in the wrapper's caller) and stays in IRAM.
+    IRAM_ATTR __attribute__((always_inline)) inline void trace(Freed& f, uint32_t a) {
+        f.addr = 0;  // a half-written slot matches nothing
+        f.task = xTaskGetCurrentTaskHandle();
+        f.tick = xTaskGetTickCount();
+        int n  = 0;
+        if (!xPortInIsrContext()) {
+            esp_backtrace_frame_t b = {};
+            esp_backtrace_get_start(&b.pc, &b.sp, &b.next_pc);
+            while (n < kFreeDepth && b.next_pc != 0 && esp_backtrace_get_next_frame(&b)) {
+                uint32_t pc = esp_cpu_process_stack_pc(b.pc);
+                if (pc - uint32_t(&free) >= 32) {  // newlib's free() says nothing
+                    f.pc[n++] = pc;
+                }
+            }
+        }
+        while (n < kFreeDepth) {
+            f.pc[n++] = 0;
+        }
+        f.addr = a;
+    }
+
+    // Runs before every heap_caps_free(), in the freeing task; false = skip
+    // the free.  The canaries are the ones CONFIG_HEAP_POISONING_LIGHT writes
+    // (IDF multi_heap_poisoning.c); a bad one here means the real free is
+    // about to assert.  Bit 0 of the TLSF size word (p - 12) is set only
+    // while the heap holds the block as free -- also in a stale header left
+    // after the block merged into a free neighbour.
+    // noinline: the backtrace starts at this function's caller, the wrapper.
     // Not seen: blocks heap_caps_realloc() moved (it frees them internally).
-    IRAM_ATTR __attribute__((noinline)) void note_free(void* p) {
+    // ponytail: a block handed out again between the two frees looks in use,
+    // so that double free still goes through; catching it needs alloc tracking.
+    IRAM_ATTR __attribute__((noinline)) bool note_free(void* p) {
         uint32_t a = uint32_t(p);
         if ((a & 3) || !esp_ptr_byte_accessible(p) || s_bad.addr) {
-            return;
+            return true;
         }
-        Freed&          slot = s_freed[((a >> 2) * 2654435761u) >> (32 - __builtin_ctz(kFreed))];
-        const uint32_t* w    = reinterpret_cast<const uint32_t*>(a);
-        uint32_t        tail = 0;
-        bool            ok   = w[-2] == 0xABBA1234;
+        Freed&          slot  = s_freed[((a >> 2) * 2654435761u) >> (32 - __builtin_ctz(kFreed))];
+        const uint32_t* w     = reinterpret_cast<const uint32_t*>(a);
+        bool            twice = w[-3] & 1;
+        uint32_t        tail  = 0;
+        bool            ok    = w[-2] == 0xABBA1234;
         if (ok && esp_ptr_byte_accessible(reinterpret_cast<const void*>(a + w[-1] + 3))) {
             for (int i = 0; i < 4; ++i) {  // unaligned when the size is
                 tail |= uint32_t(reinterpret_cast<const uint8_t*>(a)[w[-1] + i]) << (8 * i);
             }
         }
-        if (!ok || tail != 0xBAAD5678) {
-            s_bad.word[0] = w[-3];
-            s_bad.word[1] = w[-2];
-            s_bad.word[2] = w[-1];
+        if (twice || !ok || tail != 0xBAAD5678) {
+            BadFree& bad   = twice ? s_skip.bad : s_bad;
+            bad.word[0]    = w[-3];
+            bad.word[1]    = w[-2];
+            bad.word[2]    = w[-1];
+            bad.first.addr = 0;
             if (slot.addr == a) {
-                s_bad.first = slot;
+                bad.first = slot;
             }
-            s_bad.addr = a;
-            return;
-        }
-        slot.addr = 0;  // a half-written slot matches nothing
-        slot.task = xTaskGetCurrentTaskHandle();
-        slot.tick = xTaskGetTickCount();
-        int n     = 0;
-        if (!xPortInIsrContext()) {
-            esp_backtrace_frame_t f = {};
-            esp_backtrace_get_start(&f.pc, &f.sp, &f.next_pc);
-            while (n < kFreeDepth && f.next_pc != 0 && esp_backtrace_get_next_frame(&f)) {
-                uint32_t pc = esp_cpu_process_stack_pc(f.pc);
-                if (pc - uint32_t(&free) >= 32) {  // newlib's free() says nothing
-                    slot.pc[n++] = pc;
-                }
+            bad.addr = a;
+            if (!twice) {
+                return true;
             }
+            trace(s_skip.at, a);
+            s_skips = s_skips + 1;
+            return false;
         }
-        while (n < kFreeDepth) {
-            slot.pc[n++] = 0;
-        }
-        slot.addr = a;
+        trace(slot, a);
+        return true;
     }
 
     IRAM_ATTR int8_t running_on(TaskHandle_t t) {
@@ -278,8 +309,8 @@ extern "C" IRAM_ATTR void __wrap_esp_panic_handler(panic_info_t* info) {
 // -Wl,--wrap=heap_caps_free: free(), delete and the WiFi driver all end here.
 extern "C" void __real_heap_caps_free(void* p);
 extern "C" IRAM_ATTR void __wrap_heap_caps_free(void* p) {
-    if (p) {
-        note_free(p);
+    if (p && !note_free(p)) {
+        return;  // already free: the second free of a double free
     }
     __real_heap_caps_free(p);
 }
@@ -302,6 +333,43 @@ namespace CrashRecord {
     void watchMain() {
         s_main   = xTaskGetCurrentTaskHandle();
         s_fed[1] = xTaskGetTickCount();
+    }
+
+    uint32_t doubleFrees() { return s_skips; }
+
+    void poll() {
+        static uint32_t logged = 0;
+        uint32_t        count  = s_skips;
+        if (count == logged) {
+            return;
+        }
+        logged    = count;
+        Skipped s = s_skip;  // the free path may overwrite it meanwhile: a mixed line at worst
+        char    line[240];
+        auto    task = [](TaskHandle_t t) { return t ? pcTaskGetName(t) : "isr"; };
+        int     n    = snprintf(line,
+                         sizeof(line),
+                         "heap: skipped a double free of 0x%08x by %s (%u since boot), words 0x%08x 0x%08x 0x%08x, bt",
+                         unsigned(s.bad.addr),
+                         task(s.at.task),
+                         unsigned(count),
+                         unsigned(s.bad.word[0]),
+                         unsigned(s.bad.word[1]),
+                         unsigned(s.bad.word[2]));
+        for (int i = 0; i < kFreeDepth && s.at.pc[i] && n < int(sizeof(line)) - 12; ++i) {
+            n += snprintf(line + n, sizeof(line) - n, " 0x%08x", unsigned(s.at.pc[i]));
+        }
+        log_warn(line);
+        n = s.bad.first.addr ? snprintf(line,
+                                        sizeof(line),
+                                        "heap: earlier free by %s %ums before, bt",
+                                        task(s.bad.first.task),
+                                        unsigned(ms_since(s.bad.first.tick, s.at.tick))) :
+                               snprintf(line, sizeof(line), "heap: no earlier free of it on record");
+        for (int i = 0; s.bad.first.addr && i < kFreeDepth && s.bad.first.pc[i]; ++i) {
+            n += snprintf(line + n, sizeof(line) - n, " 0x%08x", unsigned(s.bad.first.pc[i]));
+        }
+        log_warn(line);
     }
 
     std::string take() {

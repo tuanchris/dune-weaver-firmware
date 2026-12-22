@@ -343,6 +343,8 @@ Single-line JSON (`SandStatus.cpp:encode`). Float precision: θ/ρ 4 dp, x/y 3 d
   "heap_min": 98000,          // lowest free heap since boot (low-water mark)
   "heap_largest": 60000,      // largest allocatable block; heap flat + this decaying
   //  = fragmentation trending toward an OOM panic — alert well before it hits ~2 KB
+  "double_frees": 1,          // double frees skipped since boot (v0.3.4-rc4+); omitted
+  //  when 0. Each is a reboot that did not happen; /sand_log has a "heap: skipped" line
   "fw": "v0.1.2 (main-8035bb6e)",  // firmware version — compare against the app's
   //  latest release to offer an update; re-read after POST /updatefw to verify
   "mcu": "esp32",              // build target: "esp32" | "esp32s3". OTA clients MUST

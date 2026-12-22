@@ -96,6 +96,10 @@ namespace SandStatus {
         long heap_min     = -1;
         long heap_largest = -1;
 
+        // Double frees the heap guard skipped since boot (CrashRecord); omitted
+        // if <1.  Each one is a reboot that did not happen, logged in /sand_log.
+        long double_frees = -1;
+
         const char* fw = nullptr;  // firmware version (git_info); omitted if null.
         // Lets the app decide when to offer an update and verify one took.
 
