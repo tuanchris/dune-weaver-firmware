@@ -12,8 +12,8 @@
 #include "Kinematics/ThetaRho.h"  // ballAngle() for the 'ball' effect
 #include "string_util.h"
 
-#include <driver/rmt.h>
-#include <esp_intr_alloc.h>  // ESP_INTR_FLAG_IRAM
+#include <driver/rmt.h>       // rmt_config(): pin, clock, idle level
+#include <NeoEsp32RmtHI.h>     // WLED's high-priority RMT driver (libraries/NeoESP32RmtHI)
 #include <soc/soc_caps.h>  // SOC_RMT_TX_CANDIDATES_PER_GROUP
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -29,33 +29,25 @@ namespace {
     // (4-7 are receive-only), and rmt_config() rejects an RX channel in
     // RMT_MODE_TX - a silent "leds: RMT init failed" with no other symptom.
     //
-    // Two memory blocks, so the channel starts two below the top (it borrows
-    // the next channel's block).  The refill ISR must rewrite half the buffer
-    // before the hardware wraps back into it; with one block that is 32 bits
-    // (40 us; 24 bits / 30 us on the S3), and the I2S step ISR runs at a
-    // higher level on the same core at ~62 kHz.  Two blocks double the window.
-    constexpr int           LED_RMT_BLOCKS  = 2;
-    constexpr rmt_channel_t LED_RMT_CHANNEL = (rmt_channel_t)(SOC_RMT_TX_CANDIDATES_PER_GROUP - LED_RMT_BLOCKS);
+    // Driven the way WLED drives it (libraries/NeoESP32RmtHI): one memory
+    // block, refilled half a block at a time from a high-priority interrupt
+    // (level 4/5) that critical sections, the WiFi ISR and the step ISR cannot
+    // hold off.  The stock IDF driver refilled from a level-1 ISR, and a late
+    // refill replayed stale items mid-frame (white flashes, flicker) -- WLED
+    // issue #4389, same Arduino core 2.x / IDF 4.4 as ours.
+    constexpr rmt_channel_t LED_RMT_CHANNEL = (rmt_channel_t)(SOC_RMT_TX_CANDIDATES_PER_GROUP - 1);
 
-    // WS2812/WS2815 bit timing, filled in by init() from the RMT channel's
-    // actual counter clock instead of hardcoded tick counts. Both the ESP32
-    // and the S3 measure 40 MHz here (25 ns per tick), so this changes no
-    // timing today - but the S3's RMT has a group divider the ESP32 lacks
-    // (rmt_sclk = src / (1 + div_num + a/b)), so the tick period is a
-    // per-chip property rather than a constant, and getting it wrong is
-    // invisible: pulses come out a clean multiple too long and the strip
-    // simply stays dark. The init() log line reports the measured clock.
-    //
-    // The pulse widths sit inside every datasheet window we ship against:
-    //   original WS2812B: T0H 250-550, T0L 700-1000, T1H 650-950, T1L 300-600 ns
-    //   WS2812B V5:       T0H 220-380, T1H 580-1000, T0L/T1L 580-1000 ns
-    //   WS2815(B):        T0H 220-380, T1H 580-840, T0L >= 900, T1L >= 600 ns
-    // The old 400/850 + 800/450 (NeoPixelBus's numbers) broke the V5 and WS2815
-    // T0H max and both chips' T1L min.  A chip whose 0/1 threshold sat near
-    // 400 ns read some 0 bits as 1, which shows as random white flashes at low
-    // brightness, where nearly every bit on the wire is a 0.
-    rmt_item32_t WS2812_ZERO;  // 0.30 us high, 0.95 us low
-    rmt_item32_t WS2812_ONE;   // 0.75 us high, 0.60 us low
+    // WS2812/WS2815 bit timing: WLED's (NeoPixelBus NeoEsp32RmtSpeedWs2812x),
+    // which WLED drives every WS281x strip with, WS2815 included.  0 = 400 ns
+    // high / 850 low, 1 = 800 / 450, and a 300 us low before each frame.  The
+    // rc2 attempt to sit inside the WS2812B V5 / WS2815 datasheet windows
+    // (300/950 + 750/600) made one WS2815 table flicker worse.  Tick counts
+    // come from the channel's measured counter clock: the S3's RMT has a group
+    // divider the ESP32 lacks (rmt_sclk = src / (1 + div_num + a/b)), and a
+    // wrong tick period is invisible -- pulses a clean multiple too long, a
+    // dark strip.  Both chips measure 40 MHz (25 ns) today.
+    constexpr uint32_t WS2812_T0H = 400, WS2812_T0L = 850, WS2812_T1H = 800, WS2812_T1L = 450;  // ns
+    constexpr uint32_t WS2812_RESET_NS = 300000;
 
     // Our own effects, by id (ids = the EFFECT_* constants).  The ported WLED
     // effects follow them: id kOwnEffects + i = wled::kFx[i].  The names live in
@@ -113,31 +105,6 @@ namespace {
     // Aurora's own curtains when no palette is picked.
     const uint32_t palAurora[16] = { 0x001A0A, 0x003311, 0x004D1A, 0x006622, 0x00994D, 0x00CC66, 0x00FF7F, 0x2E8B57,
                                      0x008080, 0x4B0082, 0x800080, 0x9400D3, 0x4B0082, 0x008080, 0x00994D, 0x003311 };
-
-    // RMT translator: expands pixel bytes into RMT items on demand.  It runs
-    // inside the RMT refill ISR, which is ESP_INTR_FLAG_IRAM (see init()), so
-    // it must stay IRAM/DRAM-only: no logging, no virtual calls, no const
-    // tables (they land in flash) -- WS2812_ZERO/ONE are non-const for this.
-    void IRAM_ATTR ws2812_translate(
-        const void* src, rmt_item32_t* dest, size_t src_size, size_t wanted_num, size_t* translated_size, size_t* item_num) {
-        if (!src || !dest) {
-            *translated_size = 0;
-            *item_num        = 0;
-            return;
-        }
-        size_t         bytes = 0;
-        size_t         items = 0;
-        const uint8_t* data  = static_cast<const uint8_t*>(src);
-        while (bytes < src_size && items + 8 <= wanted_num) {
-            uint8_t b = data[bytes];
-            for (int bit = 7; bit >= 0; bit--) {
-                dest[items++] = (b & (1 << bit)) ? WS2812_ONE : WS2812_ZERO;
-            }
-            bytes++;
-        }
-        *translated_size = bytes;
-        *item_num        = items;
-    }
 
     uint32_t now_ms() {
         return xTaskGetTickCount() * portTICK_PERIOD_MS;
@@ -385,40 +352,34 @@ void Leds::init() {
     cfg.channel                 = LED_RMT_CHANNEL;
     cfg.gpio_num                = static_cast<gpio_num_t>(gpio);
     cfg.clk_div                 = 2;  // 40 MHz -> 25 ns ticks
-    cfg.mem_block_num           = LED_RMT_BLOCKS;
+    cfg.mem_block_num           = 1;  // WLED's: the driver ping-pongs within it
     cfg.tx_config.loop_en       = false;
     cfg.tx_config.carrier_en    = false;
     cfg.tx_config.idle_output_en = true;
     cfg.tx_config.idle_level    = RMT_IDLE_LEVEL_LOW;
 
-    // IRAM: the refill ISR must keep running while a flash op has the cache
-    // disabled.  The channel holds only 128 items (96 on the S3) of a 1000+ item
-    // frame, so a refill held off by an NVS/littlefs op replays stale items
-    // mid-frame and the strip shows wrong colors for a frame (flicker).
-    if (rmt_config(&cfg) != ESP_OK || rmt_driver_install(cfg.channel, 0, ESP_INTR_FLAG_IRAM) != ESP_OK ||
-        rmt_translator_init(cfg.channel, ws2812_translate) != ESP_OK) {
-        log_error("leds: RMT init failed");
-        return;
-    }
-
+    // rmt_config() sets up the pin, clock and idle level only (no IDF driver
+    // or ISR); the refill ISR is NeoEsp32RmtHI's.
     uint32_t clk_hz = 0;
-    if (rmt_get_counter_clock(LED_RMT_CHANNEL, &clk_hz) != ESP_OK || clk_hz == 0) {
-        log_error("leds: RMT clock query failed");
-        rmt_driver_uninstall(LED_RMT_CHANNEL);
+    if (rmt_config(&cfg) != ESP_OK || rmt_get_counter_clock(LED_RMT_CHANNEL, &clk_hz) != ESP_OK || clk_hz == 0) {
+        log_error("leds: RMT init failed");
         return;
     }
     auto ticks = [clk_hz](uint32_t ns) -> uint32_t {
         return uint32_t((uint64_t(clk_hz) * ns + 500000000ULL) / 1000000000ULL);
     };
-    WS2812_ZERO.duration0 = ticks(300);
-    WS2812_ZERO.level0    = 1;
-    WS2812_ZERO.duration1 = ticks(950);
-    WS2812_ZERO.level1    = 0;
-    WS2812_ONE.duration0  = ticks(750);
-    WS2812_ONE.level0     = 1;
-    WS2812_ONE.duration1  = ticks(600);
-    WS2812_ONE.level1     = 0;
-    log_debug("leds: RMT " << clk_hz << " Hz, 0/1 high ticks " << ticks(300) << "/" << ticks(750));
+    // rmt_item32_t: high for duration0, then low for duration1.
+    auto item = [&](uint32_t high_ns, uint32_t low_ns) -> uint32_t {
+        return (ticks(low_ns) << 16) | (1u << 15) | ticks(high_ns);
+    };
+    if (NeoEsp32RmtHiMethodDriver::Install(LED_RMT_CHANNEL,
+                                           item(WS2812_T0H, WS2812_T0L),
+                                           item(WS2812_T1H, WS2812_T1L),
+                                           ticks(WS2812_RESET_NS)) != ESP_OK) {
+        log_error("leds: RMT driver install failed");
+        return;
+    }
+    log_debug("leds: RMT " << clk_hz << " Hz, 0/1 high ticks " << ticks(WS2812_T0H) << "/" << ticks(WS2812_T1H));
 
     _rng ^= now_ms() * 2654435761U;  // seed the effect RNG
     wled::seed(static_cast<uint16_t>(_rng));
@@ -456,7 +417,7 @@ void Leds::init() {
     applyOrder(_order_set->get());
     if (!resize(_count->get())) {
         log_error("leds: no memory for " << _count->get() << " LEDs");
-        rmt_driver_uninstall(LED_RMT_CHANNEL);
+        NeoEsp32RmtHiMethodDriver::Uninstall(LED_RMT_CHANNEL);
         return;
     }
     // Seed render()'s change detector, or the first frame reads the loaded
@@ -476,7 +437,7 @@ void Leds::init() {
 void Leds::deinit() {
     if (_ready) {
         allChannels.deregistration(this);
-        rmt_driver_uninstall(LED_RMT_CHANNEL);
+        NeoEsp32RmtHiMethodDriver::Uninstall(LED_RMT_CHANNEL);  // waits for the frame in flight
         delete[] _pixels;
         delete[] _fb;
         delete[] _heat;
@@ -777,7 +738,10 @@ bool Leds::resize(int n) {
     }
     if (_pixels && n < _num_leds) {  // shorter strip: blank the old length, or the tail stays lit
         memset(_pixels, 0, _num_leds * _order.bpp);
-        rmt_write_sample(LED_RMT_CHANNEL, _pixels, _num_leds * _order.bpp, true);
+        // The ISR reads _pixels until the frame ends: wait before freeing it.
+        if (NeoEsp32RmtHiMethodDriver::Write(LED_RMT_CHANNEL, _pixels, _num_leds * _order.bpp) == ESP_OK) {
+            NeoEsp32RmtHiMethodDriver::WaitForTxDone(LED_RMT_CHANNEL, pdMS_TO_TICKS(100));
+        }
     }
     delete[] _pixels;
     delete[] _fb;
@@ -1676,8 +1640,8 @@ const char* Leds::overrideSource() {
 
 void Leds::render() {
     // Skip the frame if the previous transmission is still in flight;
-    // the pixel buffer must not change while the translator reads it.
-    if (rmt_wait_tx_done(LED_RMT_CHANNEL, pdMS_TO_TICKS(2)) != ESP_OK) {
+    // the pixel buffer must not change while the refill ISR reads it.
+    if (NeoEsp32RmtHiMethodDriver::WaitForTxDone(LED_RMT_CHANNEL, pdMS_TO_TICKS(2)) != ESP_OK) {
         return;
     }
     if (_count->get() != _num_leds && !resize(_count->get())) {
@@ -1718,8 +1682,8 @@ void Leds::render() {
         return;
     }
     _last_send = now;
-    rmt_write_sample(LED_RMT_CHANNEL, _pixels, _num_leds * _order.bpp, false);
-    // The >= frame_ms gap to the next frame doubles as the WS2812 latch time.
+    NeoEsp32RmtHiMethodDriver::Write(LED_RMT_CHANNEL, _pixels, _num_leds * _order.bpp);
+    // The driver opens every frame with WS2812_RESET_NS low: the latch.
 }
 
 // Reports arrive through our own autoReport; collect lines and track

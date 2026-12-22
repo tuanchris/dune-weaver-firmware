@@ -52,8 +52,11 @@ table exists: the **DWG "Desert Compass"**.)
   (`Machine/HomingNudge.h`, unit-tested) by 2 x `pulloff_mm`, once, then alarms.
 - **LEDs**: 49 WS2812 on `gpio.32`, the S pin of the J18 TTL header (owner,
   2026-11-28; the strip's 12 V and GND go on the same header), color order
-  **RGB**, via RMT (channel 6 with 2 memory blocks — refill-ISR slack against
-  LED flicker). Tables wired before then use `gpio.18` on EXP2, which still
+  **RGB**, via RMT driven the way WLED drives it: WLED's high-priority-interrupt
+  driver vendored in `libraries/NeoESP32RmtHI` (its README says why: the stock
+  IDF driver's level-1 refill ISR ran late and flickered, WLED issue #4389) and
+  WLED's WS281x timing (400/850 + 800/450 ns, 300 µs reset), on the top
+  TX-capable channel with 1 memory block. Tables wired before then use `gpio.18` on EXP2, which still
   works. (`uart1` was removed to free gpio.18.) `num_leds` in config.yaml is
   only the **default** of the NVS
   `$LED/Count` (the app sets the count there; it resizes on the next frame), so
@@ -443,9 +446,9 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   writes fired into the pause decel ramp (same-value writes skip NVS, which
   is why naive repros fail). **Anything new reachable from `pulse_func` must
   stay IRAM/DRAM-only: no virtual calls, no logging, no flash-resident
-  tables.** The same rule covers `ws2812_translate` in `Leds.cpp`: the LED
-  RMT refill ISR is `ESP_INTR_FLAG_IRAM` too, because a refill held off by a
-  flash op replays stale bits mid-frame (LED flicker). The writers are everywhere (`flushLive`, `TimePersist`,
+  tables.** The same rule covers the LED refill ISR (`NeoEsp32RmtMethodIsr`
+  in `libraries/NeoESP32RmtHI`): it runs at level 4/5 through flash ops, and
+  a refill held off replays stale bits mid-frame (LED flicker). The writers are everywhere (`flushLive`, `TimePersist`,
   `$THR/Feed` persist, WiFi creds, any `$Setting=` over HTTP) and all gate on
   an instantaneous idle check that races the protocol task's next job start —
   the ISR-side cleanliness is what makes them safe.
