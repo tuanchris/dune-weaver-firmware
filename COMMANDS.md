@@ -193,7 +193,7 @@ rate = `feed * feed_override / 100`.
 
 ---
 
-## LEDs (only if `leds:` is configured; this table: 49 px on gpio.32, RGB)
+## LEDs (only if `leds:` is configured; this table: 49 px, RGB)
 
 ```bash
 curl "$B/command?plain=\$LED/Effect=fire"        # see effect list below

@@ -87,7 +87,7 @@ WS2812/NeoPixel over RMT:
 - Config (`config.yaml`):
   ```yaml
   leds:
-    data_pin: gpio.32      # DLC32: laser/TTL header is a convenient real GPIO
+    data_pin: gpio.18      # DLC32: EXP2 header. Not gpio.32: see CLAUDE.md
     num_leds: 60
     color_order: GRB       # any permutation of R,G,B
     frame_ms: 33           # ~30 fps animation tick

@@ -50,15 +50,20 @@ table exists: the **DWG "Desert Compass"**.)
   (side picked by which pin reads active) drove an already-made switch further in,
   rho into its hard stop. The DW fork backs off against the homing direction
   (`Machine/HomingNudge.h`, unit-tested) by 2 x `pulloff_mm`, once, then alarms.
-- **LEDs**: 49 WS2812 on `gpio.32`, the S pin of the J18 TTL header (owner,
-  2026-11-28; the strip's 12 V and GND go on the same header), color order
-  **RGB**, via RMT driven the way WLED drives it: WLED's high-priority-interrupt
-  driver vendored in `libraries/NeoESP32RmtHI` (its README says why: the stock
-  IDF driver's level-1 refill ISR ran late and flickered, WLED issue #4389) and
+- **LEDs**: 49 WS2812, color order **RGB**. Data goes on `gpio.18`, on the EXP2
+  header, and the strip's 12 V and GND on a 12/24V connector (owner, 2026-12-23).
+  **Not `gpio.32`**, the S pin of the J18 TTL header, where the configs and guides
+  put it from 2026-11-28 to then: that net is also the gate of the spindle MOSFET,
+  and strips on it flashed whole bit-shifted frames whichever driver ran (stock IDF
+  or WLED's). Two tables stopped when the wire left J18, both for `gpio.25` on EXP1.
+  Tables wired to J18 keep working with `gpio.32`; `$LED/Pin` moves a strip without
+  a config edit, and this test board is still on J18. RMT is driven the way WLED
+  drives it: WLED's high-priority-interrupt driver vendored in
+  `libraries/NeoESP32RmtHI` (its README says why: the stock IDF driver's level-1
+  refill ISR ran late and flickered, WLED issue #4389) and
   WLED's WS281x timing (400/850 + 800/450 ns, 300 µs reset), on the top
-  TX-capable channel with 1 memory block. Tables wired before then use `gpio.18` on EXP2, which still
-  works. (`uart1` was removed to free gpio.18.) `num_leds` in config.yaml is
-  only the **default** of the NVS
+  TX-capable channel with 1 memory block. (`uart1` was removed to free gpio.18.)
+  `num_leds` in config.yaml is only the **default** of the NVS
   `$LED/Count` (the app sets the count there; it resizes on the next frame), so
   editing the file does nothing on a table whose count was set — same shape as
   `hostname`/`$Hostname`. `data_pin` is the factory pin of the NVS `$LED/Pin`

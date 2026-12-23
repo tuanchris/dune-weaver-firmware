@@ -9,7 +9,7 @@
 
   Config:
     leds:
-      data_pin: gpio.32
+      data_pin: gpio.18
       num_leds: 60         # factory default; $LED/Count overrides it
       color_order: GRB     # any permutation of R, G, B; add W for an RGBW
                            # strip (e.g. GRBW for SK6812 RGBW = 4 bytes/pixel);
