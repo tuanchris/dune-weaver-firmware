@@ -101,6 +101,9 @@ namespace {
         BadFree     bad;
         uint32_t    first_ms;        // from the first free to the panic
         char        first_task[16];
+        uint32_t    skips;     // double frees skipped since boot; the RAM counter dies with the reset
+        uint32_t    skip_ms;   // from the last skip to the panic
+        uint32_t    skip_addr;
     };
     __NOINIT_ATTR Record rec;
 
@@ -285,6 +288,9 @@ namespace {
         rec.bad             = s_bad;
         rec.first_ms        = ms_since(s_bad.first.tick, now);
         copy(rec.first_task, sizeof(rec.first_task), s_bad.first.addr && s_bad.first.task ? pcTaskGetName(s_bad.first.task) : "");
+        rec.skips             = s_skips;
+        rec.skip_ms           = ms_since(s_skip.at.tick, now);
+        rec.skip_addr         = s_skip.bad.addr;
         rec.magic             = kMagic;  // last: a fault above leaves no half record
     }
 }
@@ -426,6 +432,15 @@ namespace CrashRecord {
             for (int i = 0; i < count && n < int(sizeof(line)) - 12; ++i) {
                 n += snprintf(line + n, sizeof(line) - n, " 0x%08x", unsigned(rec.bt[b][i]));
             }
+            add(line);
+        }
+        if (rec.skips) {
+            snprintf(line,
+                     sizeof(line),
+                     "crash: %u double frees skipped before it, the last of 0x%08x %ums before",
+                     unsigned(rec.skips),
+                     unsigned(rec.skip_addr),
+                     unsigned(rec.skip_ms));
             add(line);
         }
         if (rec.bad.addr) {

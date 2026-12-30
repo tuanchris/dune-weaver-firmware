@@ -644,6 +644,12 @@ works). Config: `config_dlc32max_thetarho.yaml`.
   free`) and counted in `/sand_status` `double_frees`. A block handed out again
   between the two frees looks in use, so that double free still corrupts silently; a
   broken canary on a block in use (an overrun) still panics.
+- **AMPDU TX is off (`__wrap_esp_wifi_init` in `WifiConfig.cpp`) -- don't turn it on
+  with a 4.4 WiFi library.** It is the likely source of that double free: `ppProcessTxQ`
+  keeps a stale pointer to a frame it already sent when it falls back from AMPDU to
+  normal frames. rc4 then crashed there instead (LoadStoreError in
+  `pp_coex_tx_request`, 2026-12-29). Espressif fixed it for IDF 5.1+ only
+  (esp32-wifi-lib `053b6d2b`).
 
 ## Key files
 

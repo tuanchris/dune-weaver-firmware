@@ -33,6 +33,24 @@
 
 extern "C" void dw_prime_eh_globals(void);  // FluidNC/esp32/eh_pool.c
 
+// -Wl,--wrap=esp_wifi_init (platformio.ini): the Arduino core fills the driver
+// config itself and has no switch for this.  AMPDU TX (bundling outgoing
+// frames) stays off: when the router ends a bundling session with one frame
+// waiting, the driver's ppProcessTxQ sends that frame but keeps its pointer,
+// and later sends or frees it again -- a double free or a crash in ppTask on
+// one field table every day or two (2026-12).  Espressif fixed it only for
+// IDF 5.1+ (esp32-wifi-lib 053b6d2b, "ampdu to normal cause free buffer
+// twice"), never for the 4.4 libraries this build links.  RX is unaffected.
+extern "C" esp_err_t __real_esp_wifi_init(const wifi_init_config_t* config);
+extern "C" esp_err_t __wrap_esp_wifi_init(const wifi_init_config_t* config) {
+    if (!config) {
+        return __real_esp_wifi_init(config);
+    }
+    wifi_init_config_t c = *config;
+    c.ampdu_tx_enable    = 0;
+    return __real_esp_wifi_init(&c);
+}
+
 namespace WebUI {
     enum WiFiStartupMode {
         WiFiOff = 0,
